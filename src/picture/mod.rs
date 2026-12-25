@@ -16,7 +16,7 @@ use crate::fitted::{Content, Detail, Fitted, Job};
 use crate::jpeg::container::{APPLICATION_1, EXIF, stripped};
 use crate::jpeg::{Layout, segment};
 use crate::kind::PictureKind;
-use crate::metadata::{Metadata, Traces, upright};
+use crate::metadata::{Metadata, Traces, pages, upright};
 use crate::problem::{Obstacle, Problem, Result};
 use colour::Profile;
 pub(crate) use decode::plain_jpeg;
@@ -199,6 +199,16 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
     };
     let mut fitted = described(best, kind, was, &changes);
     fitted.removed = removed;
+    let pages = if kind == PictureKind::Tiff {
+        pages(file)
+    } else {
+        1
+    };
+    match pages {
+        0 | 1 => {}
+        2 => fitted.left_out.push("the second page".to_owned()),
+        _ => fitted.left_out.push(format!("{} more pages", pages - 1)),
+    }
     if is_flattened {
         fitted.left_out.push("transparency".to_owned());
     }

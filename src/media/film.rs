@@ -191,10 +191,11 @@ impl Film<'_> {
         let is_gif = video.codec == "GIF";
         let mut filters = Vec::new();
         if is_gif {
-            // What is transparent has any colour, and white looks intended.
+            // What is transparent has any colour, and white looks intended. The
+            // filter drawbox would crash ffmpeg 5.1 here.
             filters.push(format!(
                 "split[over{input}][under{input}];\
-                 [under{input}]drawbox=color=white:replace=1:thickness=fill[white{input}];\
+                 [under{input}]lutrgb=r=255:g=255:b=255:a=255[white{input}];\
                  [white{input}][over{input}]overlay=format=auto"
             ));
         }

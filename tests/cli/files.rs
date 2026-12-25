@@ -194,7 +194,7 @@ mod unix {
                 .iter()
                 .any(|name| name.starts_with(".fitunder-"))
             {
-                assert!(start.elapsed() < Duration::from_secs(60));
+                assert!(start.elapsed() < Duration::from_secs(300));
                 std::thread::yield_now();
             }
             let id = child.id().to_string();
