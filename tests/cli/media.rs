@@ -134,7 +134,8 @@ fn every_video_is_under_its_limit() {
                 assert_eq!(streams(&probe(&place, &output), "video").len(), 1);
                 fitted += 1;
             } else {
-                run.failed_with(&format!("{name} cannot fit: the smallest version"));
+                let run = run.failed_with(&format!("{name} cannot fit: the "));
+                assert!(!run.err.contains(" GB"), "{}", run.err);
                 assert!(!place.path(&output).exists());
                 assert!(limit < 9, "{name} {limit}");
             }
