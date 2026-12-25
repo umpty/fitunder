@@ -1,13 +1,12 @@
 //! Runs ffmpeg and ffprobe, on nothing but the one file they are given.
 
 use std::ffi::OsString;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::interrupt;
 use crate::problem::{Problem, Result};
+use crate::program;
 
 /// How to get ffmpeg on the systems that have a usual way.
 const INSTALL: &str = if cfg!(target_os = "macos") {
@@ -17,8 +16,6 @@ const INSTALL: &str = if cfg!(target_os = "macos") {
 } else {
     "Install the package ffmpeg, for example with: sudo apt install ffmpeg"
 };
-/// What is remembered of the messages of a program.
-const MOST_MESSAGES: usize = 1 << 16;
 /// Larger frames than any camera makes are refused by the decoders.
 const MOST_PIXELS: &str = "150000000";
 
@@ -144,86 +141,30 @@ impl Ffmpeg<'_> {
             program,
             reason,
         };
-        let mut child = Command::new(program)
-            .args(arguments)
-            .current_dir(&self.directory)
-            // This one makes ffmpeg write a report where it likes.
-            .env_remove("FFREPORT")
-            .env("AV_LOG_FORCE_NOCOLOR", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => Problem::Missing(format!(
-                    "video and audio need {program}, which is not installed. {INSTALL}"
-                )),
-                _ => failed(error.to_string()),
-            })?;
-        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-        interrupt::kill_on_signal(child);
-
-        let (output, messages, time) = std::thread::scope(|scope| {
-            let messages = scope.spawn(|| stderr.map_or_else(String::new, last_messages));
-            let (mut output, mut last) = (Vec::new(), Duration::ZERO);
-            for line in stdout
-                .into_iter()
-                .flat_map(|out| BufReader::new(out).split(b'\n'))
-            {
-                let Ok(line) = line else { break };
-                if let Some(time) = reached(&line) {
-                    last = last.max(time);
-                    progress(time);
-                }
-                output.extend(line);
-                output.push(b'\n');
+        let mut time = Duration::ZERO;
+        let ended = program::run(program, arguments, &self.directory, |line| {
+            if let Some(reached) = reached(line) {
+                time = time.max(reached);
+                progress(reached);
             }
-            (output, messages.join().unwrap_or_default(), last)
-        });
-        let status = interrupt::finished()
-            .ok_or_else(|| failed("it was stopped".to_owned()))?
-            .wait()
-            .map_err(|error| failed(error.to_string()))?;
-        let is_starved = !status.success() && messages.contains(STARVED);
-        if status.success() || is_starved {
+        })
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => Problem::Missing(format!(
+                "video and audio need {program}, which is not installed. {INSTALL}"
+            )),
+            _ => failed(error.to_string()),
+        })?;
+        let is_starved = !ended.status.success() && ended.messages.contains(STARVED);
+        if ended.status.success() || is_starved {
             return Ok(Said {
-                output,
-                messages,
+                output: ended.output,
+                messages: ended.messages,
                 time,
                 is_starved,
             });
         }
-        Err(failed(
-            cause(&messages).unwrap_or_else(|| status.to_string()),
-        ))
+        Err(failed(ended.cause()))
     }
-}
-
-/// The line that tells best what went wrong. What follows it is about the
-/// consequences.
-fn cause(messages: &str) -> Option<String> {
-    const SIGNS: [&str; 5] = ["error", "invalid", "not supported", "no space", "denied"];
-    let mut lines = messages.lines().filter(|line| !line.trim().is_empty());
-    let telling = lines
-        .clone()
-        .find(|line| {
-            let line = line.to_lowercase();
-            SIGNS.iter().any(|sign| line.contains(sign))
-        });
-    telling.or_else(|| lines.next_back()).map(str::to_owned)
-}
-
-/// The end of everything that a program writes to stderr.
-fn last_messages(mut from: impl Read) -> String {
-    let mut messages = Vec::new();
-    let mut buffer = [0; 4096];
-    while let Ok(count @ 1..) = from.read(&mut buffer) {
-        messages.extend(&buffer[..count]);
-        if messages.len() > 2 * MOST_MESSAGES {
-            messages.drain(..messages.len() - MOST_MESSAGES);
-        }
-    }
-    String::from_utf8_lossy(&messages).into_owned()
 }
 
 /// Reads a line such as `out_time_us=1500000`.
@@ -246,22 +187,6 @@ mod tests {
         for line in [&b"out_time_us=N/A"[..], b"out_time_us=-5", b"frame=3", b""] {
             assert_eq!(reached(line), None);
         }
-    }
-
-    #[test]
-    fn finds_the_cause_among_the_messages() {
-        let messages =
-            "Input #0\n[mov] moov atom not found\n[in] Error opening input\nConversion failed!\n";
-        assert_eq!(cause(messages).unwrap(), "[in] Error opening input");
-        assert_eq!(cause("one\ntwo\n\n").unwrap(), "two");
-        assert_eq!(cause("\n"), None);
-    }
-
-    #[test]
-    fn keeps_the_end_of_long_messages() {
-        let text = "x".repeat(5 * MOST_MESSAGES) + "end";
-        let kept = last_messages(text.as_bytes());
-        assert!(kept.ends_with("end") && kept.len() <= 2 * MOST_MESSAGES + 4096);
     }
 
     #[test]

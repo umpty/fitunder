@@ -284,3 +284,34 @@ fn damaged_and_animated_images_are_refused() {
         .failed_with("bomb.png is damaged or not supported: ");
     assert_eq!(place.names(), ["bomb.png", "half.jpg"]);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_photo_of_an_iphone_becomes_a_jpeg() {
+    let place = Place::new();
+    place.write("a.jpg", jpeg(&photo(640, 400), 95, Some(exif())));
+    let made = std::process::Command::new("sips")
+        .current_dir(&place)
+        .args(["-s", "format", "heic", "a.jpg", "--out", "a.heic"])
+        .output();
+    assert!(made.unwrap().status.success());
+    let run = place.run(&["30KB", "a.heic"]).succeeded();
+    assert!(run.out.contains(", was HEIF 400x640"), "{}", run.out);
+    let result = place.read("a-under-30KB.jpg");
+    assert!(result.len() < 30_000);
+    let upright = decoded(&result);
+    let expected = DynamicImage::from(photo(640, 400)).rotate90();
+    let size = (expected.width(), expected.height());
+    let seen = upright.resize_exact(size.0, size.1, image::imageops::FilterType::Triangle);
+    assert!(distance(&seen, &expected) < 8.0);
+}
+
+#[test]
+fn names_what_decodes_a_photo() {
+    let place = Place::new();
+    place.write("a.heic", b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".repeat(9));
+    let run = place.command(&["30KB", "a.heic"]).env("PATH", "").output();
+    crate::Run::from(run.unwrap())
+        .failed_with("HEIC and AVIF images need heif-dec, which is not installed");
+    assert_eq!(place.names(), ["a.heic"]);
+}

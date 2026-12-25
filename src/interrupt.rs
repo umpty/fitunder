@@ -3,7 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::process::Child;
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -33,14 +33,22 @@ pub(crate) fn remove_on_signal(directory: Option<PathBuf>) {
     held().directory = directory;
 }
 
-/// Remembers the program that a signal has to stop.
-pub(crate) fn kill_on_signal(child: Child) {
-    held().child = Some(child);
+/// Starts a program that a signal will stop, and returns what it writes.
+pub(crate) fn start(
+    command: &mut Command,
+) -> io::Result<(Option<ChildStdout>, Option<ChildStderr>)> {
+    // Held while it starts, so that no signal comes between.
+    let mut held = held();
+    let mut child = command.spawn()?;
+    let pipes = (child.stdout.take(), child.stderr.take());
+    held.child = Some(child);
+    Ok(pipes)
 }
 
-/// Gives the program back, to wait for its end.
-pub(crate) fn finished() -> Option<Child> {
-    held().child.take()
+/// Waits for the end of the program that was started.
+pub(crate) fn wait() -> io::Result<ExitStatus> {
+    let child = held().child.take();
+    child.ok_or(io::ErrorKind::NotFound)?.wait()
 }
 
 /// Watches for signals in a thread of its own.

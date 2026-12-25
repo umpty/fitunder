@@ -22,7 +22,7 @@ Windows:
 
 Run the same command again to update. With Homebrew: `brew install umpty/tap/fitunder` and `brew upgrade`.
 
-Images and PDFs need nothing else. Video and audio are encoded by [ffmpeg](https://ffmpeg.org), version 5.1 or later: `brew install ffmpeg`, `sudo apt install ffmpeg` or `winget install ffmpeg`.
+Images and PDFs need nothing else, except HEIC and AVIF photos on Linux and Windows, which need `heif-dec` of [libheif](https://github.com/strukturag/libheif). Video and audio are encoded by [ffmpeg](https://ffmpeg.org), version 5.1 or later: `brew install ffmpeg`, `sudo apt install ffmpeg` or `winget install ffmpeg`.
 
 ## Usage
 

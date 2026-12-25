@@ -43,7 +43,7 @@ pub(super) fn decode(bytes: &[u8], kind: PictureKind) -> Result<Picture, String>
         PictureKind::Gif => read(gif::GifDecoder::new(input).map_err(explain)?),
         PictureKind::Tiff => read(tiff::TiffDecoder::new(input).map_err(explain)?),
         PictureKind::Bmp => read(bmp::BmpDecoder::new(input).map_err(explain)?),
-        PictureKind::Heif => Err("it has to be decoded by another program first".to_owned()),
+        PictureKind::Heif => Err("another program has to decode it first".to_owned()),
     }
 }
 

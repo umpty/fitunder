@@ -2,6 +2,7 @@
 
 mod colour;
 mod decode;
+mod heif;
 mod palette;
 mod png;
 mod search;
@@ -136,7 +137,7 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
         Some(_) => {
             return Err(Problem::Extension {
                 path: job.path.to_owned(),
-                is: if kind == PictureKind::Jpeg {
+                is: if matches!(kind, PictureKind::Jpeg | PictureKind::Heif) {
                     "jpg"
                 } else {
                     "png"
@@ -156,7 +157,12 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
         path: job.path.to_owned(),
         reason,
     };
-    let picture = decode::decode(file, kind).map_err(unreadable)?;
+    let picture = if kind == PictureKind::Heif {
+        decode::decode(&heif::to_png(job, file)?, PictureKind::Png)
+    } else {
+        decode::decode(file, kind)
+    };
+    let picture = picture.map_err(unreadable)?;
     let was = (picture.width, picture.height);
     let has_transparency = matches!(picture.pixels, Pixels::Rgba(_));
     let is_flattened = has_transparency && wanted == Some(Format::Jpeg);
@@ -175,7 +181,7 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
         Some(Format::Jpeg) => &[Format::Jpeg][..],
         Some(Format::Png) => &[Format::Png],
         None if has_transparency => &[Format::Png],
-        None if kind == PictureKind::Jpeg => &[Format::Jpeg],
+        None if matches!(kind, PictureKind::Jpeg | PictureKind::Heif) => &[Format::Jpeg],
         None => &[Format::Png, Format::Jpeg],
     };
     let best = search::best(&picture, formats, kept.as_deref(), job).ok_or_else(|| {
@@ -255,7 +261,8 @@ fn tells(file: &[u8], kind: PictureKind) -> Tells {
                 .and_then(|mut decoder| decoder.exif_metadata().ok()?);
         }
         PictureKind::Tiff => traces.extend(Traces::in_exif(file)),
-        PictureKind::Gif | PictureKind::Bmp | PictureKind::Heif => {}
+        PictureKind::Heif => exif = heif::exif(file).map(<[u8]>::to_vec),
+        PictureKind::Gif | PictureKind::Bmp => {}
     }
     if let Some(block) = &exif {
         traces.extend(Traces::in_exif(block));

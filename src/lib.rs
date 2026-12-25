@@ -45,6 +45,7 @@ mod pdf;
 )]
 mod picture;
 mod problem;
+mod program;
 mod report;
 mod source;
 mod status;

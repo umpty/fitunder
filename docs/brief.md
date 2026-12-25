@@ -34,7 +34,7 @@ Run on the clips and photos of [compare](../compare), at the same limits. The sc
 
 1. **It measures instead of guessing.** Pieces of the file are encoded in several sizes and paces, each is compared with the original, and the best one is taken. At the same limit the result is closer to the original than that of every tool in the table, by VMAF for video and SSIMULACRA2 for images.
 2. **The limit is a promise.** A result is under the limit, strictly and in the smaller of the two meanings of MB, or there is no result and a message says why.
-3. **One command for video, images, sound and PDF.** Images and PDFs need no other program.
+3. **One command for video, images, sound and PDF.** Images and PDFs need no other program, except HEIC outside macOS.
 4. **It tells nothing about you.** Location, dates, device and names are left out unless asked for, and the output says what was there.
 
 ## Stack
@@ -45,7 +45,7 @@ Rust: it ships as one binary to people without a toolchain, computes with every 
 
 - One command: a limit and files.
 - Video and animated GIF to H.264 and AAC, or AV1 and Opus with `--for web`. Sound to AAC or Opus.
-- JPEG, PNG, WebP, TIFF, BMP and GIF images to JPEG or PNG.
+- JPEG, PNG, WebP, TIFF, BMP, GIF, HEIC and AVIF images to JPEG or PNG.
 - PDF, by its images. Text, drawings, links, forms and structure stay as they are.
 - The limit of a whole mail with `--mail`, text and JSON output, pipes.
 
@@ -82,6 +82,7 @@ A video takes the time of ffmpeg: two passes, and before them samples that never
 | File content | Recognised by its first bytes, never by its name. What is not on the list is refused |
 | Media given to ffmpeg | The container is named to ffmpeg, so that no playlist or list of files is ever followed. Only the `file` protocol is allowed. Frames over 150 million pixels are refused. Environment variables that make ffmpeg write reports are removed. Its decoders are as safe as the ffmpeg that is installed |
 | Images | Decoded in memory safe code, up to 300 million pixels and 65,535 per side |
+| HEIC and AVIF | Copied to a name of our own and decoded by `sips` or `heif-dec`, which are as safe as the ones that are installed |
 | PDFs | Parsed in memory safe code. Streams have limits on what they unpack to, forms on depth and number. Encrypted and signed documents are never changed |
 | The original | Only read. Compared in size and time at the end, and a change ends the run |
 | The place of the result | Never replaced without `--overwrite`, and never when it is the original by any name. A new file gets its name in one step |
