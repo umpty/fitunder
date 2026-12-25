@@ -317,6 +317,15 @@ fn the_web_gets_newer_codecs() {
     assert_eq!(streams(&answer, "audio")[0]["codec_name"], "opus");
     assert!(place.read("a-under-70KB.mp4").len() < 70_000);
 
+    // Its encoder takes nothing smaller than 64 pixels.
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=66x34:rate=15:duration=1 -c:v ffv1 tiny.mkv",
+    );
+    for limit in ["3KB", "9KB"] {
+        place.run(&["--for", "web", limit, "tiny.mkv"]).succeeded();
+    }
+
     ffmpeg(&place, "-i a.mov -vn sound.wav");
     place
         .run(&["--for", "web", "20KB", "sound.wav"])

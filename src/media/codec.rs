@@ -109,6 +109,14 @@ impl Codec {
         }
     }
 
+    /// The shortest side that the encoder takes.
+    pub(super) fn least_side(self) -> u32 {
+        match self {
+            Self::Svt => 64,
+            Self::H264 | Self::Aom => 1,
+        }
+    }
+
     pub(super) fn finest(self) -> Rate {
         Rate::Constant(match self {
             Self::H264 => FINEST_H264,

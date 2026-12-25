@@ -80,7 +80,7 @@ pub(super) fn fit(work: &Work, encoders: &Encoders) -> Result<Fitted> {
         rest: 0.0,
     };
     let audio = film.sound()?;
-    let sizes = Sizes::new(video);
+    let sizes = Sizes::new(video, encoders.video.least_side());
     let (shape, sample) = film.choose(&sizes)?;
     let shape = film.encode(shape, &sample)?;
 
@@ -433,6 +433,7 @@ impl Film<'_> {
     /// Encodes the whole video, smaller when the codec cannot get it under the
     /// limit in this shape.
     fn encode(&self, shape: Shape, sample: &Sample) -> Result<Shape> {
+        let least = self.encoders.video.least_side().max(32);
         let mut shape = shape;
         loop {
             let smallest = match self.encoders.video {
@@ -449,7 +450,7 @@ impl Film<'_> {
                 rate: shape.rate,
             };
             shape = match slower(next) {
-                Some(slower) if next.width.min(next.height) >= 32 => slower,
+                Some(slower) if next.width.min(next.height) >= least => slower,
                 _ => return Err(self.work.impossible(Obstacle::Floor(smallest))),
             };
         }
