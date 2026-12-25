@@ -342,7 +342,7 @@ fn an_animated_gif_becomes_a_video() {
     // The left half is blue and the right half transparent red.
     ffmpeg(
         &place,
-        "-f lavfi -i color=red@0.0:size=64x64:rate=5:duration=1,format=rgba,drawbox=x=0:w=32:h=64:color=blue@1:replace=1:t=fill \
+        "-f lavfi -i color=blue:size=32x64:rate=5:duration=1,format=rgba[l];color=red@0.0:size=32x64:rate=5:duration=1,format=rgba[r];[l][r]hstack \
          -vf split[a][b];[a]palettegen[p];[b][p]paletteuse half.gif",
     );
     place.run(&["10KB", "half.gif"]).succeeded();
