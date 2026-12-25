@@ -202,11 +202,14 @@ impl Ffmpeg<'_> {
 /// The line that tells best what went wrong. What follows it is about the
 /// consequences.
 fn cause(messages: &str) -> Option<String> {
-    const SIGNS: [&str; 5] = ["rror", "nvalid", "not supported", "No space", "denied"];
+    const SIGNS: [&str; 5] = ["error", "invalid", "not supported", "no space", "denied"];
     let mut lines = messages.lines().filter(|line| !line.trim().is_empty());
     let telling = lines
         .clone()
-        .find(|line| SIGNS.iter().any(|sign| line.contains(sign)));
+        .find(|line| {
+            let line = line.to_lowercase();
+            SIGNS.iter().any(|sign| line.contains(sign))
+        });
     telling.or_else(|| lines.next_back()).map(str::to_owned)
 }
 

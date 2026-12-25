@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Runs the usual recipe and two other programs on the clips of a directory.
+set -euo pipefail
+
+cd "${1:?usage: compare/others <directory>}"
+mkdir -p others
+docker run --rm --interactive --volume "$PWD:/clips" node:24-bookworm bash -s << 'INSIDE'
+set -euo pipefail
+apt-get update -qq
+apt-get install -y -qq ffmpeg python3-venv > /dev/null
+npm install --global --silent halfsize@0.3.0
+python3 -m venv /tools
+/tools/bin/pip install --quiet ffmpeg4discord==0.5.1
+cd /clips
+while read -r clip limit; do
+  name=others/${clip%.*}-$limit
+  halfsize "$clip" --to "${limit}kb" --out "$name-halfsize.mp4" --no-verify --force < /dev/null > /dev/null
+  rm -rf /work && mkdir /work
+  /tools/bin/ff4d --no-config -s "$(python3 -c "print($limit / 1000)")" -o /work "$clip" < /dev/null > /dev/null 2>&1
+  mv /work/* "$name-ffmpeg4discord.mp4"
+  seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$clip")
+  sound=$(ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 "$clip" | grep -c . || true)
+  bits=$(python3 -c "print(int($limit * 8 / $seconds * 0.97 - 128 * $sound))")k
+  ffmpeg -nostdin -v error -y -i "$clip" -c:v libx264 -b:v "$bits" -pass 1 -passlogfile /work/pass -an -f null -
+  ffmpeg -nostdin -v error -y -i "$clip" -c:v libx264 -b:v "$bits" -pass 2 -passlogfile /work/pass -c:a aac -b:a 128k "$name-recipe.mp4"
+done << 'CLIPS'
+film.mp4 2000
+film.mp4 500
+game.mp4 2500
+game.mp4 1000
+talk.mp4 1000
+talk.mp4 400
+screen.mp4 500
+phone.mov 2000
+CLIPS
+INSIDE

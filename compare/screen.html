@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Screen recording</title>
+<style>
+body { margin: 0; font: 16px/1.5 sans-serif; color: #222; background: #fafafa; }
+aside { position: fixed; inset: 0 auto 0 0; width: 260px; padding: 20px; color: #cfd6e4; background: #20242c; }
+main { margin-left: 320px; width: 900px; padding: 40px; }
+pre { padding: 20px; border-radius: 8px; color: #d8dee9; background: #1e1e28; font: 15px/1.5 monospace; }
+pre b { color: #ff9d76; font-weight: 400; }
+pre i { color: #9ece6a; font-style: normal; }
+h1 { font-size: 34px; }
+#pointer { position: fixed; width: 18px; height: 18px; border-radius: 9px; background: #e33; }
+#notice { position: fixed; top: 80px; right: 60px; width: 320px; padding: 20px; border-radius: 12px; background: #fff; box-shadow: 0 4px 30px #0005; }
+</style>
+<aside></aside>
+<main></main>
+<div id="pointer"></div>
+<div id="notice" hidden>Build finished<br><small>3 warnings, 0 errors</small></div>
+<script>
+const words = "the size of a file decides whether it can be sent and nobody knows which settings make it fit so people try again until it works".split(" ");
+let state = 1;
+const random = (below) => (state = (state * 48271) % 2147483647) % below;
+const word = () => words[random(words.length)];
+const lines = (count, line) => Array.from({ length: count }, (_, index) => line(index));
+const [files, text] = [document.querySelector("aside"), document.querySelector("main")];
+files.innerHTML = lines(28, (index) => `<div>${index % 5 ? "&nbsp;&nbsp;" : ""}${word()}_${word()}.rs</div>`).join("");
+const code = () => lines(9, (index) => `${index + 1}  ${" ".repeat(random(4) * 2)}<b>let</b> ${word()} = ${word()}(<i>"${word()}"</i>, ${random(999)});`).join("\n");
+const paragraph = () => `<p>${lines(60, word).join(" ")}.</p>`;
+text.innerHTML = lines(30, (index) => `<h1>${word()} ${word()} ${index}</h1>${paragraph()}${paragraph()}<pre>${code()}</pre>`).join("");
+const editor = document.querySelector("pre");
+const before = editor.innerHTML;
+const typed = "answer = fits(limit, content, quality);";
+
+window.at = (time) => {
+  const position = time < 4 ? 0 : time < 7 ? ((time - 4) / 3) * 1400 : time < 12 ? 1400 : 1400 + Math.min((time - 12) / 2, 1) * 2600;
+  window.scrollTo(0, position);
+  const { style } = document.querySelector("#pointer");
+  style.left = `${900 + 300 * Math.sin(time)}px`;
+  style.top = `${500 + 200 * Math.cos(time * 0.7)}px`;
+  document.querySelector("#notice").hidden = !(time > 8 && time < 11);
+  if (time < 4) {
+    editor.innerHTML = `${before}\n10  ${typed.slice(0, time * 10)}${time % 1 < 0.5 ? "|" : ""}`;
+  }
+};
+</script>
+</html>
