@@ -190,6 +190,7 @@ mod tests {
             codec: "AAC".to_owned(),
             channels: 2,
             bit_rate: Some(192_000),
+            starts_at_once: true,
         }
     }
 

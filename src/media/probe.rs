@@ -23,6 +23,7 @@ struct Answer {
 #[derive(Debug, Default, Deserialize)]
 struct Format {
     duration: Option<String>,
+    start_time: Option<String>,
     #[serde(default)]
     tags: BTreeMap<String, String>,
 }
@@ -47,6 +48,7 @@ struct Stream {
     color_transfer: Option<String>,
     color_space: Option<String>,
     duration: Option<String>,
+    start_time: Option<String>,
     bit_rate: Option<String>,
     #[serde(default)]
     channels: u32,
@@ -102,6 +104,8 @@ pub(super) struct Audio {
     pub(super) codec: String,
     pub(super) channels: u32,
     pub(super) bit_rate: Option<u64>,
+    /// Whether it starts with the file and not a moment later.
+    pub(super) starts_at_once: bool,
 }
 
 /// The parts of a file that a result is made of, and what else it has.
@@ -146,7 +150,7 @@ impl Media {
             .iter()
             .find(|stream| is_default(stream))
             .or(sounds.first());
-        let audio = audio.map(|stream| stream.audio());
+        let audio = audio.map(|stream| stream.audio(answer.format.start_time.as_ref()));
         if video.is_none() && audio.is_none() {
             return Err("it has neither video nor sound".to_owned());
         }
@@ -288,8 +292,14 @@ impl Stream {
         })
     }
 
-    fn audio(&self) -> Audio {
+    fn audio(&self, start: Option<&String>) -> Audio {
+        /// Nobody hears a shift of less than this many seconds.
+        const UNHEARD: f64 = 0.02;
+        let seconds =
+            |text: Option<&String>| text.and_then(|text| text.parse().ok()).unwrap_or(0.0);
+        let delay: f64 = seconds(self.start_time.as_ref()) - seconds(start);
         Audio {
+            starts_at_once: delay.abs() < UNHEARD,
             index: self.index,
             codec: name(&self.codec_name),
             channels: self.channels,
@@ -376,12 +386,14 @@ mod tests {
     #[test]
     fn strange_numbers_fall_back_to_usual_ones() {
         let answer = r#"{"streams":[{"index":0,"codec_type":"video","width":720,"height":576,
-            "sample_aspect_ratio":"16:11","avg_frame_rate":"0/0","r_frame_rate":"90000/1"}],
+            "sample_aspect_ratio":"16:11","avg_frame_rate":"0/0","r_frame_rate":"90000/1"},
+            {"index":1,"codec_type":"audio","channels":1,"start_time":"0.7"}],
             "format":{"duration":"-3"}}"#;
         let media = Media::read(answer.as_bytes()).unwrap();
         let video = media.video.unwrap();
         assert_eq!(video.size, (1047, 576));
         assert!((video.rate - 25.0).abs() < 1e-9);
         assert_eq!(media.seconds, None);
+        assert!(!media.audio.unwrap().starts_at_once);
     }
 }

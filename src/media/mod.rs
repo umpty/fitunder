@@ -25,6 +25,8 @@ struct Work<'a> {
     ffmpeg: Ffmpeg<'a>,
     input: Input,
     media: Media,
+    /// Bytes of the original.
+    size: u64,
     target: Target,
 }
 
@@ -59,6 +61,7 @@ pub(crate) fn fit(
         ffmpeg,
         input,
         media,
+        size,
         target,
     };
     if job.limit.admits(size)
@@ -132,9 +135,13 @@ impl Work<'_> {
         }
     }
 
-    /// How long the file plays, measured when it does not say so itself.
+    /// How long the file plays, measured when it does not say so or when so few
+    /// bytes cannot be true. Measuring reads the whole file.
     fn seconds(&self) -> Result<f64> {
-        if let Some(seconds) = self.media.seconds {
+        const FEWEST_BITS: f64 = 20_000.0;
+        if let Some(seconds) = self.media.seconds
+            && self.size as f64 * 8.0 / seconds > FEWEST_BITS
+        {
             return Ok(seconds);
         }
         let options = [
@@ -156,13 +163,11 @@ impl Work<'_> {
 
     /// The same streams without what they tell, for a file that fits already.
     fn copied(&self, format: &str) -> Result<Option<Fitted>> {
-        let original = self
-            .job
-            .path
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let (ending, muxer) = match (format, original.to_lowercase().as_str()) {
+        let wanted = self.job.destination.extension();
+        let original = self.job.path.extension().unwrap_or_default();
+        let original = original.to_string_lossy().to_lowercase();
+        let ending = wanted.as_ref().unwrap_or(&original);
+        let (ending, muxer) = match (format, ending.as_str()) {
             ("mov", "mov") => ("mov", "mov"),
             ("mov", "m4a") => ("m4a", "ipod"),
             ("mov", _) => ("mp4", "mp4"),
@@ -176,7 +181,6 @@ impl Work<'_> {
             // The others are old, and their muxers are not to be relied on.
             _ => return Ok(None),
         };
-        let wanted = self.job.destination.extension();
         if wanted.is_some_and(|wanted| wanted != ending) {
             return Ok(None);
         }

@@ -38,8 +38,10 @@ fn never_replaces_the_original() {
     let place = Place::new();
     place.write("a.png", picture());
     fs::hard_link(place.path("a.png"), place.path("same.png")).unwrap();
+    // Elsewhere the other name is replaced, and the original stays.
+    let names = if cfg!(unix) { 3 } else { 2 };
     fs::create_dir(place.path("b")).unwrap();
-    for name in ["a.png", "b/../a.png", "same.png"] {
+    for name in &["a.png", "b/../a.png", "same.png"][..names] {
         place
             .run(&["5KB", "a.png", "--overwrite", "-o", name])
             .failed_with("is the original, which is never replaced");

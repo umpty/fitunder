@@ -296,6 +296,58 @@ fn a_recording_without_a_length_is_measured() {
 }
 
 #[test]
+fn sound_stays_with_the_picture() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!(
+            "-f lavfi -i {MOVING} -itsoffset 0.7 -f lavfi -i {TONE} -t 3 -c:v libx264 -qp 5 -preset ultrafast -c:a aac -b:a 40k late.mkv"
+        ),
+    );
+    place.run(&["90KB", "late.mkv"]).succeeded();
+    let output = Command::new("ffmpeg")
+        .current_dir(&place)
+        .args(["-hide_banner", "-nostdin", "-i", "late-under-90KB.mp4"])
+        .args([
+            "-map",
+            "0:a",
+            "-af",
+            "silencedetect=noise=-40dB:d=0.2",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    let messages = String::from_utf8_lossy(&output.stderr);
+    let end = messages.split("silence_end: ").nth(1).expect(&messages);
+    let end: f64 = end.split(' ').next().unwrap().parse().unwrap();
+    assert!((end - 0.7).abs() < 0.06, "{end}");
+}
+
+#[test]
+fn a_length_that_cannot_be_true_is_measured() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!("-f lavfi -i {MOVING} -c:v libx264 -qp 5 -preset ultrafast a.mkv"),
+    );
+    let mut bytes = place.read("a.mkv");
+    let duration = bytes
+        .windows(3)
+        .position(|window| window == b"\x44\x89\x88");
+    let start = duration.unwrap() + 3;
+    bytes[start..start + 8].copy_from_slice(&2e8_f64.to_be_bytes());
+    place.write("a.mkv", bytes);
+    let answer = probe(&place, "a.mkv");
+    assert!(seconds(&answer["format"]) > 1e5);
+    place.run(&["50KB", "a.mkv"]).succeeded();
+    // With the wrong length there would be bits for a tiny picture only.
+    let answer = probe(&place, "a-under-50KB.mp4");
+    assert!(streams(&answer, "video")[0]["width"].as_u64() > Some(200));
+}
+
+#[test]
 fn a_list_of_other_files_is_never_opened() {
     let place = Place::new();
     ffmpeg(
@@ -380,4 +432,92 @@ fn a_signal_also_stops_ffmpeg() {
     assert_eq!(place.names(), ["a.mp4"]);
     let left = Command::new("pgrep").args(["-P", &id]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+}
+
+/// Takes many minutes. Run with `make promise`.
+#[test]
+#[ignore = "takes many minutes"]
+fn hundreds_of_combinations_stay_under_the_limit() {
+    let place = Place::new();
+    let clips = [
+        ("still.mp4", "color=navy:size=1280x720:rate=30:duration=20"),
+        (
+            "busy.mkv",
+            "life=size=320x180:rate=30:mold=9:seed=3,scale=1280:720:flags=neighbor,trim=duration=6",
+        ),
+        ("test.mov", "testsrc2=size=1080x1920:rate=60:duration=5"),
+        ("tiny.avi", "testsrc=size=66x34:rate=15:duration=2"),
+        (
+            "fractal.mp4",
+            "mandelbrot=size=640x480:rate=25,trim=duration=9",
+        ),
+        ("one.mp4", "testsrc2=size=640x360:rate=30:duration=0.04"),
+        ("slow.mp4", "testsrc2=size=640x360:rate=1:duration=60"),
+    ];
+    for (name, source) in clips {
+        ffmpeg(
+            &place,
+            &format!(
+                "-f lavfi -i {source} -f lavfi -i anoisesrc=color=pink:duration=60 -shortest -c:v libx264 -preset ultrafast -qp 6 -pix_fmt yuv420p -c:a pcm_s16le -f matroska {name}"
+            ),
+        );
+    }
+    ffmpeg(
+        &place,
+        "-f lavfi -i anoisesrc=color=pink:duration=30 -ac 2 noise.flac",
+    );
+    ffmpeg(
+        &place,
+        "-f lavfi -i sine=frequency=900:duration=90 -c:a pcm_s16le tone.wav",
+    );
+    let (mut fitted, mut refused) = (0, 0);
+    for name in clips
+        .map(|(name, _)| name)
+        .into_iter()
+        .chain(["noise.flac", "tone.wav"])
+    {
+        for target in ["anywhere", "web"] {
+            let mut limit = 3_000_u64;
+            while limit < 30_000_000 {
+                let output = if name.ends_with("flac") || name.ends_with("wav") {
+                    if target == "web" {
+                        "out.ogg"
+                    } else {
+                        "out.m4a"
+                    }
+                } else {
+                    "out.mp4"
+                };
+                let limit_text = format!("{limit}B");
+                let arguments = [
+                    &limit_text,
+                    name,
+                    "--for",
+                    target,
+                    "--overwrite",
+                    "-o",
+                    output,
+                ];
+                let _ = std::fs::remove_file(place.path(output));
+                let run = place.run(&arguments);
+                if run.code == 0 {
+                    let size = place.read(output).len() as u64;
+                    assert!(size < limit, "{name} {target} {limit} {size}");
+                    fitted += 1;
+                } else {
+                    assert!(
+                        run.err.contains(" cannot fit: ")
+                            || run.err.contains("a name with this ending"),
+                        "{name} {target} {limit}: {}",
+                        run.err
+                    );
+                    assert!(!place.path(output).exists());
+                    refused += 1;
+                }
+                limit = limit * 5 / 3;
+            }
+        }
+    }
+    println!("{fitted} results under the limit, {refused} refused");
+    assert!(fitted > 200);
 }

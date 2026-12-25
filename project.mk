@@ -11,3 +11,8 @@ ffmpeg:
 	    *) choco install ffmpeg --yes --no-progress ;; \
 	  esac; \
 	}
+
+.PHONY: promise
+
+promise:
+	cargo test --release --test cli -- --ignored --nocapture hundreds

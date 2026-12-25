@@ -21,7 +21,10 @@ const RAW_SAMPLE: &[&str] = &["-c:v", "rawvideo"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Codec {
     H264,
-    Av1,
+    /// AV1 by the encoder of SVT.
+    Svt,
+    /// AV1 by the one of AOM, which is slower and in more builds of ffmpeg.
+    Aom,
 }
 
 /// How many bits a video gets.
@@ -71,14 +74,17 @@ impl Encoders {
                 )
             })
         };
-        let (codec, encoder, sounds) = match target {
-            // The first two sound better at low bit rates, where they exist.
-            Target::Anywhere => (Codec::H264, "libx264", &["libfdk_aac", "aac_at", "aac"][..]),
-            Target::Web => (Codec::Av1, "libsvtav1", &["libopus"][..]),
+        // The first two sound better at low bit rates, where they exist.
+        let sounds = match target {
+            Target::Anywhere => &["libfdk_aac", "aac_at", "aac"][..],
+            Target::Web => &["libopus"],
         };
-        if has_video {
-            first(&[encoder])?;
-        }
+        let codec = match target {
+            _ if !has_video => Codec::H264,
+            Target::Anywhere => first(&["libx264"]).map(|_| Codec::H264)?,
+            Target::Web if first(&["libsvtav1", "libaom-av1"])? == "libsvtav1" => Codec::Svt,
+            Target::Web => Codec::Aom,
+        };
         Ok(Self {
             video: codec,
             sound: first(sounds)?,
@@ -99,14 +105,14 @@ impl Codec {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::H264 => "H.264",
-            Self::Av1 => "AV1",
+            Self::Svt | Self::Aom => "AV1",
         }
     }
 
     pub(super) fn finest(self) -> Rate {
         Rate::Constant(match self {
             Self::H264 => FINEST_H264,
-            Self::Av1 => FINEST_AV1,
+            Self::Svt | Self::Aom => FINEST_AV1,
         })
     }
 
@@ -137,7 +143,7 @@ impl Codec {
                     "filter_units=remove_types=6",
                 ]);
             }
-            Self::Av1 => {
+            Self::Svt => {
                 let preset = match rate {
                     Rate::Average(_) => "8",
                     _ if work < 2e9 => "4",
@@ -147,10 +153,25 @@ impl Codec {
                 add(&["-c:v", "libsvtav1", "-preset", preset]);
                 add(&["-svtav1-params", &format!("lp={threads}")]);
             }
+            Self::Aom => {
+                let speed = match rate {
+                    Rate::Average(_) => "8",
+                    _ if work < 2e9 => "5",
+                    _ => "6",
+                };
+                add(&["-c:v", "libaom-av1", "-cpu-used", speed, "-row-mt", "1"]);
+                add(&["-threads", &threads]);
+            }
         }
         add(&["-pix_fmt", "yuv420p", "-fps_mode", "vfr"]);
         match rate {
-            Rate::Constant(level) => add(&["-crf", &level.to_string()]),
+            Rate::Constant(level) => {
+                add(&["-crf", &level.to_string()]);
+                if self == Self::Aom {
+                    // Without this the usual bit rate is a limit for it.
+                    add(&["-b:v", "0"]);
+                }
+            }
             Rate::Average(bits) => add(&["-b:v", &format!("{bits:.0}")]),
             Rate::First(bits) | Rate::Second(bits) => {
                 let pass = if matches!(rate, Rate::First(_)) {
@@ -201,6 +222,11 @@ mod tests {
         assert!(Encoders::among(&few, Target::Anywhere, false).is_ok());
         let problem = Encoders::among(&few, Target::Web, true).unwrap_err();
         assert!(problem.contains("libsvtav1"), "{problem}");
+        for (codec, name) in [(Codec::Aom, "libaom-av1"), (Codec::Svt, "libsvtav1")] {
+            let known = known(&["libopus", name]);
+            let encoders = Encoders::among(&known, Target::Web, true).unwrap();
+            assert_eq!(encoders.video, codec);
+        }
     }
 
     #[test]

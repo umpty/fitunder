@@ -424,7 +424,7 @@ impl Film<'_> {
         loop {
             let smallest = match self.encoders.video {
                 Codec::H264 => self.two_passes(shape, sample)?,
-                Codec::Av1 => self.steps(shape)?,
+                Codec::Svt | Codec::Aom => self.steps(shape)?,
             };
             let Some(smallest) = smallest else {
                 return Ok(shape);

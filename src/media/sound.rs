@@ -27,6 +27,7 @@ pub(super) fn encode(
     // Coding the same thing twice only loses quality.
     let is_fine = audio.codec == own
         && audio.channels <= 2
+        && audio.starts_at_once
         && audio.bit_rate.is_some_and(|bits| bits <= sound.bit_rate);
     let map = format!("0:{}", audio.index);
     let mut options = vec!["-map", &map];
@@ -47,6 +48,10 @@ pub(super) fn encode(
             &channels,
             "-ar",
             &samples,
+            // Silence instead of a gap. The start of this file is taken for
+            // that of the video later.
+            "-af",
+            "aresample=async=1:first_pts=0",
         ]);
     }
     options.extend(work.metadata_options());
