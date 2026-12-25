@@ -240,4 +240,43 @@ mod tests {
             None
         );
     }
+
+    /// A directory of its own with a result that is ready, and where it goes.
+    fn ready(name: &str) -> (PathBuf, Workspace, Destination) {
+        let directory =
+            std::env::temp_dir().join(format!("fitunder-{name}-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let workspace = Workspace::create(&directory).unwrap();
+        let place = Place::Named(directory.join("b.jpg"));
+        (directory, workspace, destination("a.jpg", place))
+    }
+
+    #[test]
+    fn nothing_over_the_limit_ever_leaves() {
+        let (directory, workspace, destination) = ready("over");
+        let publish = |size: u64| {
+            let content = Content::Bytes(vec![0; 100]);
+            destination.publish(&content, "jpg", &workspace, &Limit::of(size))
+        };
+        assert!(matches!(publish(100), Err(Problem::Impossible { .. })));
+        assert!(!directory.join("b.jpg").exists());
+        assert_eq!(publish(101).unwrap().1, 100);
+        drop(workspace);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_appears_during_the_work_stays() {
+        let (directory, workspace, destination) = ready("appears");
+        assert!(destination.check("jpg").is_ok());
+        fs::write(directory.join("b.jpg"), "mine").unwrap();
+        assert!(matches!(destination.check("jpg"), Err(Problem::Exists(_))));
+        let new = workspace.path("result");
+        fs::write(&new, "new").unwrap();
+        let problem = place_new(&new, &directory.join("b.jpg")).unwrap_err();
+        assert_eq!(problem.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(directory.join("b.jpg")).unwrap(), b"mine");
+        drop(workspace);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

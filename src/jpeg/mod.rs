@@ -212,7 +212,9 @@ struct Quantized {
 
 impl Plane {
     fn quantized(&self, steps: &Steps, threads: usize) -> Quantized {
+        // Whole samples in each part, so that the number of threads never shows.
         let part = self.blocks.len().div_ceil(threads.max(1)).max(1);
+        let part = part.next_multiple_of(ONE_IN);
         let histogram = std::thread::scope(|scope| {
             let parts: Vec<_> = self
                 .blocks
@@ -248,9 +250,11 @@ impl Plane {
     }
 }
 
-/// Counts the symbols of one block in four with plain rounding.
+/// One block in so many tells which symbols are common.
+const ONE_IN: usize = 4;
+
+/// Counts the symbols of some blocks with plain rounding.
 fn typical_symbols(blocks: &[[i16; BLOCK]], steps: &Steps) -> Histogram {
-    const ONE_IN: usize = 4;
     let mut histogram = Histogram::default();
     for block in blocks.iter().step_by(ONE_IN) {
         let levels = steps.plain(block);

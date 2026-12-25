@@ -1,6 +1,7 @@
 //! Videos and sounds, made and checked with the real ffmpeg.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -91,6 +92,8 @@ fn a_video_fits_and_plays_everywhere() {
     assert_eq!(audio[0]["codec_name"], "aac");
     assert!((seconds(video[0]) - 3.0).abs() < 0.1);
     assert!((seconds(audio[0]) - 3.0).abs() < 0.1);
+    // The encoder writes all its settings into the pictures.
+    assert!(!result.windows(11).any(|window| window == b"x264 - core"));
     // The index is at the start, so that it plays while it loads.
     let index = result
         .windows(4)
@@ -192,6 +195,62 @@ fn a_phone_video_is_upright_ordinary_and_anonymous() {
 }
 
 #[test]
+fn white_paper_in_hdr_is_bright_on_an_ordinary_screen() {
+    let place = Place::new();
+    // White paper has 75 percent of the numbers in HLG, which looks grey as it is.
+    ffmpeg(
+        &place,
+        "-f lavfi -i color=0xbfbfbf:size=160x90:rate=10:duration=1 \
+         -vf scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le,setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67,noise=c0s=6:c0f=t \
+         -c:v ffv1 paper.mkv",
+    );
+    place.run(&["30KB", "paper.mkv"]).succeeded();
+    let paper = colour(&place, "paper-under-30KB.mp4", "80:40:20:20");
+    assert!(
+        paper.iter().all(|value| (210..240).contains(value)),
+        "{paper:?}"
+    );
+}
+
+#[test]
+fn an_original_that_changes_has_no_result() {
+    use std::io::Write;
+
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=640x360:rate=30:duration=5 -c:v libx264 -preset ultrafast -qp 9 a.mp4",
+    );
+    let command = place
+        .command(&["300KB", "a.mp4"])
+        .stderr(Stdio::piped())
+        .spawn();
+    let child = command.unwrap();
+    wait_for_samples(&place);
+    let file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(place.path("a.mp4"));
+    file.unwrap().write_all(b"\0\0\0\x08free").unwrap();
+    let run = crate::Run::from(child.wait_with_output().unwrap());
+    run.failed_with("a.mp4 changed while it was being read");
+    assert_eq!(place.names(), ["a.mp4"]);
+}
+
+/// Waits until a run is busy with the samples of a video.
+fn wait_for_samples(place: &Place) {
+    let start = Instant::now();
+    let is_encoding = || {
+        let names = place.names();
+        let workspace = names.iter().find(|name| name.starts_with(".fitunder-"));
+        workspace.is_some_and(|name| place.path(name).join("sample.nut").exists())
+    };
+    while !is_encoding() {
+        assert!(start.elapsed() < Duration::from_secs(300));
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn a_video_that_fits_already_is_not_encoded_again() {
     let place = Place::new();
     ffmpeg(
@@ -279,6 +338,18 @@ fn an_animated_gif_becomes_a_video() {
     assert!(run.out.contains("was GIF 160x120, 10 fps"), "{}", run.out);
     let answer = probe(&place, "a-under-20KB.mp4");
     assert!((seconds(streams(&answer, "video")[0]) - 2.0).abs() < 0.2);
+
+    // The left half is blue and the right half transparent red.
+    ffmpeg(
+        &place,
+        "-f lavfi -i color=red@0.0:size=64x64:rate=5:duration=1,format=rgba,drawbox=x=0:w=32:h=64:color=blue@1:replace=1:t=fill \
+         -vf split[a][b];[a]palettegen[p];[b][p]paletteuse half.gif",
+    );
+    place.run(&["10KB", "half.gif"]).succeeded();
+    let [left, right] = ["20:40:0:0", "20:40:44:0"]
+        .map(|rectangle| colour(&place, "half-under-10KB.mp4", rectangle));
+    assert!(left[2] > 200 && left[0] < 60, "{left:?}");
+    assert!(right.iter().all(|&value| value > 240), "{right:?}");
 }
 
 #[test]
@@ -406,26 +477,13 @@ fn tells_early_that_the_place_is_taken() {
 #[cfg(unix)]
 #[test]
 fn a_signal_also_stops_ffmpeg() {
-    use std::time::{Duration, Instant};
-
     let place = Place::new();
     ffmpeg(
         &place,
         "-f lavfi -i testsrc2=size=1280x720:rate=30:duration=20 -c:v libx264 -preset ultrafast -qp 9 a.mp4",
     );
     let mut child = place.command(&["1MB", "a.mp4"]).spawn().unwrap();
-    let start = Instant::now();
-    let is_encoding = |place: &Place| {
-        let workspace = place
-            .names()
-            .into_iter()
-            .find(|name| name.starts_with(".fitunder-"));
-        workspace.is_some_and(|name| place.path(&name).join("sample.nut").exists())
-    };
-    while !is_encoding(&place) {
-        assert!(start.elapsed() < Duration::from_secs(60));
-        std::thread::yield_now();
-    }
+    wait_for_samples(&place);
     let id = child.id().to_string();
     Command::new("kill").arg(&id).status().unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(143));
