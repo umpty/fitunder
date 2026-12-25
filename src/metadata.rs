@@ -190,6 +190,32 @@ impl<'a> Exif<'a> {
     }
 }
 
+/// How many pages a TIFF file has, without the small previews of them.
+pub(crate) fn pages(file: &[u8]) -> usize {
+    const SUBFILE: u16 = 0x00fe;
+    /// More than any scan has, and an end for a chain that goes in circles.
+    const MOST: usize = 10_000;
+    let Some(tiff) = Exif::new(file) else {
+        return 0;
+    };
+    let mut count = 0;
+    let mut next = tiff.long(4);
+    for _ in 0..MOST {
+        let Some(directory) = next.filter(|&directory| directory != 0) else {
+            break;
+        };
+        let entries = tiff.entries(directory);
+        let is_preview = entries.iter().any(|&(tag, entry)| {
+            tag == SUBFILE && tiff.long(entry + 8).is_some_and(|value| value & 1 == 1)
+        });
+        count += usize::from(!is_preview);
+        next = directory
+            .checked_add(2 + entries.len() * ENTRY)
+            .and_then(|end| tiff.long(end));
+    }
+    count
+}
+
 /// The same EXIF block for pixels that are upright already.
 pub(crate) fn upright(block: &[u8]) -> Vec<u8> {
     let mut result = block.to_vec();
@@ -252,6 +278,23 @@ mod tests {
         let names = Traces::in_exif(&sample()).names();
         assert_eq!(names, ["location", "date", "device"]);
         assert_eq!(Traces::in_exif(b"").names(), [""; 0]);
+    }
+
+    #[test]
+    fn counts_pages_and_no_previews() {
+        let mut file = b"MM\0*\0\0\0\x08".to_vec();
+        let page = |kind: u8, next: u8| {
+            [
+                0, 1, 0, 0xfe, 0, 4, 0, 0, 0, 1, 0, 0, 0, kind, 0, 0, 0, next,
+            ]
+        };
+        file.extend(page(0, 26));
+        file.extend(page(1, 44));
+        file.extend(page(2, 0));
+        assert_eq!(pages(&file), 2);
+        file[25] = 8;
+        assert_eq!(pages(&file), 10_000);
+        assert_eq!(pages(b"MM\0*"), 0);
     }
 
     #[test]

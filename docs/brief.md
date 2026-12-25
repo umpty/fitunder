@@ -87,7 +87,7 @@ A video takes the time of ffmpeg: two passes, and before them samples that never
 | The original | Only read. Compared in size and time at the end, and a change ends the run |
 | The place of the result | Never replaced without `--overwrite`, and never when it is the original by any name. A new file gets its name in one step |
 
-Out of scope: a program that changes the original while keeping its size and time.
+Out of scope: a program that changes the original while keeping its size and time. What a camera hides in the coded pictures of a video or sound that is copied, and what the pages, comments and attachments of a PDF say.
 
 ## Files
 
