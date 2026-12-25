@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Prints how close a video is to its original, at the size of the original.
+# Needs an ffmpeg with libvmaf.
+set -euo pipefail
+
+original=${1:?usage: compare/score <original> <result>...}
+shift
+size=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$original" | head -n 1 | tr , :)
+scores=$(mktemp)
+trap 'rm -f "$scores"' EXIT
+for result; do
+  similarity=$(ffmpeg -nostdin -hide_banner -i "$result" -i "$original" -lavfi \
+    "[0:v]scale=$size:flags=bicubic,format=yuv420p,split[a][b];[1:v]format=yuv420p,split[c][d];[c][a]ssim;[b][d]libvmaf=log_fmt=json:log_path=$scores" \
+    -f null - 2>&1 | grep -o 'SSIM Y:[0-9.]*' | cut -d: -f2)
+  shape=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,avg_frame_rate -of csv=p=0 "$result")
+  jq -r --arg file "$result" --arg shape "$shape" --arg ssim "$similarity" --arg bytes "$(wc -c < "$result" | tr -d ' ')" '
+    [.frames[].metrics.vmaf] | sort
+    | "\($file) \($bytes) bytes, \($shape), VMAF \(add / length * 100 | round / 100), worst twentieth \(.[length / 20 | floor] * 100 | round / 100), SSIM \($ssim)"' "$scores"
+done

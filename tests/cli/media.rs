@@ -1,0 +1,523 @@
+//! Videos and sounds, made and checked with the real ffmpeg.
+
+use std::process::Command;
+
+use serde_json::Value;
+
+use crate::Place;
+
+const MOVING: &str = "testsrc2=size=320x180:rate=30:duration=3";
+const TONE: &str = "sine=frequency=330:sample_rate=44100:duration=3";
+
+/// Runs ffmpeg in the directory of the test.
+#[track_caller]
+fn ffmpeg(place: &Place, arguments: &str) {
+    let output = Command::new("ffmpeg")
+        .current_dir(place)
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+        .args(arguments.split_whitespace())
+        .output()
+        .expect("the tests need ffmpeg on the path");
+    let messages = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{arguments}: {messages}");
+}
+
+fn probe(place: &Place, name: &str) -> Value {
+    let output = Command::new("ffprobe")
+        .current_dir(place)
+        .args([
+            "-v",
+            "error",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+            "-i",
+        ])
+        .arg(format!("file:{name}"))
+        .output()
+        .expect("the tests need ffprobe on the path");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn streams<'a>(answer: &'a Value, kind: &str) -> Vec<&'a Value> {
+    let streams = answer["streams"].as_array().unwrap();
+    streams
+        .iter()
+        .filter(|stream| stream["codec_type"] == kind)
+        .collect()
+}
+
+fn seconds(value: &Value) -> f64 {
+    value["duration"].as_str().unwrap().parse().unwrap()
+}
+
+/// The average colour of a rectangle in the first picture.
+fn colour(place: &Place, name: &str, rectangle: &str) -> [u8; 3] {
+    ffmpeg(
+        place,
+        &format!(
+            "-i file:{name} -frames:v 1 -vf crop={rectangle},scale=1:1:flags=area,format=rgb24 -f rawvideo colour"
+        ),
+    );
+    place.read("colour")[..3].try_into().unwrap()
+}
+
+#[test]
+fn a_video_fits_and_plays_everywhere() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!(
+            "-f lavfi -i {MOVING} -f lavfi -i {TONE} -c:v libx264 -qp 1 -preset ultrafast -c:a aac clip.mkv"
+        ),
+    );
+    let run = place.run(&["100KB", "clip.mkv"]).succeeded();
+    let result = place.read("clip-under-100KB.mp4");
+    assert!(
+        result.len() < 100_000 && result.len() > 90_000,
+        "{}",
+        result.len()
+    );
+    assert!(run.out.contains("  video     H.264 "), "{}", run.out);
+
+    let answer = probe(&place, "clip-under-100KB.mp4");
+    let (video, audio) = (streams(&answer, "video"), streams(&answer, "audio"));
+    assert_eq!((video.len(), audio.len()), (1, 1));
+    assert_eq!(
+        (&video[0]["codec_name"], &video[0]["pix_fmt"]),
+        (&"h264".into(), &"yuv420p".into())
+    );
+    assert_eq!(audio[0]["codec_name"], "aac");
+    assert!((seconds(video[0]) - 3.0).abs() < 0.1);
+    assert!((seconds(audio[0]) - 3.0).abs() < 0.1);
+    // The index is at the start, so that it plays while it loads.
+    let index = result
+        .windows(4)
+        .position(|window| window == b"moov")
+        .unwrap();
+    assert!(index < 100);
+    assert_eq!(place.names(), ["clip-under-100KB.mp4", "clip.mkv"]);
+}
+
+#[test]
+fn every_video_is_under_its_limit() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=161x91:rate=25:duration=1 -c:v ffv1 -pix_fmt yuv444p odd.mkv",
+    );
+    ffmpeg(
+        &place,
+        "-f lavfi -i life=size=160x120:rate=60:mold=9,scale=320:240:flags=neighbor -f lavfi -i anoisesrc=sample_rate=8000 -t 1 \
+         -c:v libx264 -preset ultrafast -qp 5 -c:a pcm_s16le noise.mov",
+    );
+    ffmpeg(
+        &place,
+        "-f lavfi -i color=gray:size=640x360:rate=30:duration=2 -c:v mpeg4 still.avi",
+    );
+    let mut fitted = 0;
+    for name in ["odd.mkv", "noise.mov", "still.avi"] {
+        for limit in [2_u32, 5, 9, 17, 40, 90] {
+            let output = format!("{limit}-{name}.mp4");
+            let run = place.run(&[&format!("{limit}KB"), name, "-o", &output]);
+            if run.code == 0 {
+                let result = place.read(&output);
+                assert!(
+                    result.len() < limit as usize * 1000,
+                    "{name} {limit} {}",
+                    result.len()
+                );
+                assert_eq!(streams(&probe(&place, &output), "video").len(), 1);
+                fitted += 1;
+            } else {
+                run.failed_with(&format!("{name} cannot fit: the smallest version"));
+                assert!(!place.path(&output).exists());
+                assert!(limit < 9, "{name} {limit}");
+            }
+        }
+    }
+    assert!(fitted >= 12, "{fitted}");
+}
+
+#[test]
+fn a_phone_video_is_upright_ordinary_and_anonymous() {
+    let place = Place::new();
+    // Red on the left, which is at the top once the video is turned.
+    ffmpeg(
+        &place,
+        "-f lavfi -i color=red:size=320x180:rate=30:duration=2,drawbox=x=160:color=blue:t=fill \
+         -vf scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le,setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67,noise=c0s=12:c0f=t \
+         -c:v libx264 -preset ultrafast -qp 4 flat.mov",
+    );
+    ffmpeg(
+        &place,
+        "-display_rotation -90 -i flat.mov -c copy -metadata location=+52.3676+004.9041/ -metadata make=Phone \
+         -metadata creation_time=2026-01-02T03:04:05Z phone.mov",
+    );
+    let run = place.run(&["60KB", "phone.mov"]).succeeded();
+    assert!(
+        run.out.contains("removed   location, date and device"),
+        "{}",
+        run.out
+    );
+    assert!(
+        run.out.contains(", was H.264 HDR 180x320, 30 fps"),
+        "{}",
+        run.out
+    );
+
+    let name = "phone-under-60KB.mp4";
+    let answer = probe(&place, name);
+    let video = streams(&answer, "video")[0];
+    assert!(video["width"].as_u64() < video["height"].as_u64());
+    assert!(video["side_data_list"].is_null(), "{video}");
+    assert_eq!(video["color_transfer"], "bt709");
+    assert_eq!(video["color_space"], "bt709");
+    let (top, bottom) = (
+        colour(&place, name, "iw:ih/4:0:0"),
+        colour(&place, name, "iw:ih/4:0:ih*3/4"),
+    );
+    assert!(top[0] > 150 && top[2] < 120, "{top:?}");
+    assert!(bottom[2] > 150 && bottom[0] < 90, "{bottom:?}");
+    let bytes = place.read(name);
+    for secret in [&b"52.3676"[..], b"Phone", b"2026"] {
+        assert!(!bytes.windows(secret.len()).any(|window| window == secret));
+    }
+
+    place
+        .run(&["60KB", "--keep-metadata", "phone.mov", "-o", "kept.mp4"])
+        .succeeded();
+    assert_eq!(probe(&place, "kept.mp4")["format"]["tags"]["make"], "Phone");
+}
+
+#[test]
+fn a_video_that_fits_already_is_not_encoded_again() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!(
+            "-f lavfi -i {MOVING} -f lavfi -i {TONE} -c:v libx264 -c:a aac -metadata location=+52.3676+004.9041/ a.mov"
+        ),
+    );
+    let run = place.run(&["9MB", "a.mov"]).succeeded();
+    assert!(
+        run.out
+            .contains("H.264 320x180, unchanged\n  audio     AAC, unchanged\n  removed   location"),
+        "{}",
+        run.out
+    );
+    let pictures = |name: &str| {
+        ffmpeg(
+            &place,
+            &format!("-i {name} -map 0:v -c copy -bsf:v h264_mp4toannexb -f h264 pictures"),
+        );
+        place.read("pictures")
+    };
+    assert_eq!(pictures("a.mov"), pictures("a-under-9MB.mov"));
+    let bytes = place.read("a-under-9MB.mov");
+    assert!(!bytes.windows(7).any(|window| window == b"52.3676"));
+}
+
+#[test]
+fn sound_alone_fits() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i anoisesrc=color=pink:duration=8:sample_rate=48000 -ac 2 -metadata artist=me noise.wav",
+    );
+    let mut least = u64::MAX;
+    for limit in ["13KB", "20KB", "31KB", "50KB", "77KB", "130KB", "400KB"] {
+        let run = place.run(&["--json", limit, "noise.wav"]).succeeded();
+        let result: Value = serde_json::from_str(&run.out).unwrap();
+        let size = result["size"].as_u64().unwrap();
+        assert!(size < result["limit"].as_u64().unwrap(), "{result}");
+        least = least.min(size);
+        let answer = probe(&place, &format!("noise-under-{limit}.m4a"));
+        assert!((seconds(&answer["format"]) - 8.0).abs() < 0.2);
+        assert_eq!(answer["streams"][0]["codec_name"], "aac");
+    }
+    assert!(least < 13_000);
+    place
+        .run(&["5KB", "noise.wav"])
+        .failed_with("noise.wav cannot fit: the smallest version that is still of use takes ");
+}
+
+#[test]
+fn the_web_gets_newer_codecs() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!(
+            "-f lavfi -i {MOVING} -f lavfi -i {TONE} -c:v libx264 -qp 1 -preset ultrafast -c:a pcm_s16le a.mov"
+        ),
+    );
+    place.run(&["--for", "web", "70KB", "a.mov"]).succeeded();
+    let answer = probe(&place, "a-under-70KB.mp4");
+    assert_eq!(streams(&answer, "video")[0]["codec_name"], "av1");
+    assert_eq!(streams(&answer, "audio")[0]["codec_name"], "opus");
+    assert!(place.read("a-under-70KB.mp4").len() < 70_000);
+
+    ffmpeg(&place, "-i a.mov -vn sound.wav");
+    place
+        .run(&["--for", "web", "20KB", "sound.wav"])
+        .succeeded();
+    assert_eq!(
+        probe(&place, "sound-under-20KB.ogg")["streams"][0]["codec_name"],
+        "opus"
+    );
+}
+
+#[test]
+fn an_animated_gif_becomes_a_video() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc=size=160x120:rate=10:duration=2 -vf colorkey=black:0.1,split[a][b];[a]palettegen[p];[b][p]paletteuse a.gif",
+    );
+    let run = place.run(&["20KB", "a.gif"]).succeeded();
+    assert!(run.out.contains("was GIF 160x120, 10 fps"), "{}", run.out);
+    let answer = probe(&place, "a-under-20KB.mp4");
+    assert!((seconds(streams(&answer, "video")[0]) - 2.0).abs() < 0.2);
+}
+
+#[test]
+fn a_recording_without_a_length_is_measured() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!(
+            "-f lavfi -i {MOVING} -c:v libx264 -qp 5 -preset ultrafast -f matroska -live 1 a.mkv"
+        ),
+    );
+    assert!(probe(&place, "a.mkv")["format"]["duration"].is_null());
+    place.run(&["50KB", "a.mkv"]).succeeded();
+    assert!(place.read("a-under-50KB.mp4").len() > 40_000);
+}
+
+#[test]
+fn sound_stays_with_the_picture() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!(
+            "-f lavfi -i {MOVING} -itsoffset 0.7 -f lavfi -i {TONE} -t 3 -c:v libx264 -qp 5 -preset ultrafast -c:a aac -b:a 40k late.mkv"
+        ),
+    );
+    place.run(&["90KB", "late.mkv"]).succeeded();
+    let output = Command::new("ffmpeg")
+        .current_dir(&place)
+        .args(["-hide_banner", "-nostdin", "-i", "late-under-90KB.mp4"])
+        .args([
+            "-map",
+            "0:a",
+            "-af",
+            "silencedetect=noise=-40dB:d=0.2",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    let messages = String::from_utf8_lossy(&output.stderr);
+    let end = messages.split("silence_end: ").nth(1).expect(&messages);
+    let end: f64 = end.split(' ').next().unwrap().parse().unwrap();
+    assert!((end - 0.7).abs() < 0.06, "{end}");
+}
+
+#[test]
+fn a_length_that_cannot_be_true_is_measured() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!("-f lavfi -i {MOVING} -c:v libx264 -qp 5 -preset ultrafast a.mkv"),
+    );
+    let mut bytes = place.read("a.mkv");
+    let duration = bytes
+        .windows(3)
+        .position(|window| window == b"\x44\x89\x88");
+    let start = duration.unwrap() + 3;
+    bytes[start..start + 8].copy_from_slice(&2e8_f64.to_be_bytes());
+    place.write("a.mkv", bytes);
+    let answer = probe(&place, "a.mkv");
+    assert!(seconds(&answer["format"]) > 1e5);
+    place.run(&["50KB", "a.mkv"]).succeeded();
+    // With the wrong length there would be bits for a tiny picture only.
+    let answer = probe(&place, "a-under-50KB.mp4");
+    assert!(streams(&answer, "video")[0]["width"].as_u64() > Some(200));
+}
+
+#[test]
+fn a_list_of_other_files_is_never_opened() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!("-f lavfi -i {MOVING} -c:v libx264 secret.mp4"),
+    );
+    for (name, content) in [
+        ("a.mp4", "ffconcat version 1.0\nfile secret.mp4\n"),
+        ("b.mp4", "#EXTM3U\n#EXTINF:3,\nsecret.mp4\n#EXT-X-ENDLIST\n"),
+        (
+            "c.mp4",
+            "\0\0\0\x18ftypmp42\0\0\0\0mp42isom#EXTM3U\n#EXTINF:3,\nsecret.mp4\n",
+        ),
+    ] {
+        place.write(name, content);
+        let run = place.run(&["10KB", name]);
+        assert_eq!((run.code, run.out.as_str()), (1, ""), "{name}");
+        assert!(
+            !place
+                .path(&format!("{}-under-10KB.mp4", &name[..1]))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn names_what_is_missing() {
+    let place = Place::new();
+    ffmpeg(&place, &format!("-f lavfi -i {MOVING} -c:v libx264 a.mp4"));
+    let run = place
+        .command(&["10KB", "a.mp4"])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    let run = crate::Run::from(run);
+    run.failed_with("video and audio need ffprobe, which is not installed. Install");
+    assert_eq!(place.names(), ["a.mp4"]);
+}
+
+#[test]
+fn tells_early_that_the_place_is_taken() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        &format!("-f lavfi -i {MOVING} -c:v libx264 -qp 1 a.mp4"),
+    );
+    place.write("a-under-50KB.mp4", "mine");
+    place
+        .run(&["50KB", "a.mp4"])
+        .failed_with("a-under-50KB.mp4 exists already");
+    place.run(&["50KB", "a.mp4", "-o", "a.webm"]).failed_with(
+        "the result for a.mp4 is a .mp4 file, so --output needs a name with this ending",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_also_stops_ffmpeg() {
+    use std::time::{Duration, Instant};
+
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=1280x720:rate=30:duration=20 -c:v libx264 -preset ultrafast -qp 9 a.mp4",
+    );
+    let mut child = place.command(&["1MB", "a.mp4"]).spawn().unwrap();
+    let start = Instant::now();
+    let is_encoding = |place: &Place| {
+        let workspace = place
+            .names()
+            .into_iter()
+            .find(|name| name.starts_with(".fitunder-"));
+        workspace.is_some_and(|name| place.path(&name).join("sample.nut").exists())
+    };
+    while !is_encoding(&place) {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::yield_now();
+    }
+    let id = child.id().to_string();
+    Command::new("kill").arg(&id).status().unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert_eq!(place.names(), ["a.mp4"]);
+    let left = Command::new("pgrep").args(["-P", &id]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+}
+
+/// Takes many minutes. Run with `make promise`.
+#[test]
+#[ignore = "takes many minutes"]
+fn hundreds_of_combinations_stay_under_the_limit() {
+    let place = Place::new();
+    let clips = [
+        ("still.mp4", "color=navy:size=1280x720:rate=30:duration=20"),
+        (
+            "busy.mkv",
+            "life=size=320x180:rate=30:mold=9:seed=3,scale=1280:720:flags=neighbor,trim=duration=6",
+        ),
+        ("test.mov", "testsrc2=size=1080x1920:rate=60:duration=5"),
+        ("tiny.avi", "testsrc=size=66x34:rate=15:duration=2"),
+        (
+            "fractal.mp4",
+            "mandelbrot=size=640x480:rate=25,trim=duration=9",
+        ),
+        ("one.mp4", "testsrc2=size=640x360:rate=30:duration=0.04"),
+        ("slow.mp4", "testsrc2=size=640x360:rate=1:duration=60"),
+    ];
+    for (name, source) in clips {
+        ffmpeg(
+            &place,
+            &format!(
+                "-f lavfi -i {source} -f lavfi -i anoisesrc=color=pink:duration=60 -shortest -c:v libx264 -preset ultrafast -qp 6 -pix_fmt yuv420p -c:a pcm_s16le -f matroska {name}"
+            ),
+        );
+    }
+    ffmpeg(
+        &place,
+        "-f lavfi -i anoisesrc=color=pink:duration=30 -ac 2 noise.flac",
+    );
+    ffmpeg(
+        &place,
+        "-f lavfi -i sine=frequency=900:duration=90 -c:a pcm_s16le tone.wav",
+    );
+    let (mut fitted, mut refused) = (0, 0);
+    for name in clips
+        .map(|(name, _)| name)
+        .into_iter()
+        .chain(["noise.flac", "tone.wav"])
+    {
+        for target in ["anywhere", "web"] {
+            let mut limit = 3_000_u64;
+            while limit < 30_000_000 {
+                let output = if name.ends_with("flac") || name.ends_with("wav") {
+                    if target == "web" {
+                        "out.ogg"
+                    } else {
+                        "out.m4a"
+                    }
+                } else {
+                    "out.mp4"
+                };
+                let limit_text = format!("{limit}B");
+                let arguments = [
+                    &limit_text,
+                    name,
+                    "--for",
+                    target,
+                    "--overwrite",
+                    "-o",
+                    output,
+                ];
+                let _ = std::fs::remove_file(place.path(output));
+                let run = place.run(&arguments);
+                if run.code == 0 {
+                    let size = place.read(output).len() as u64;
+                    assert!(size < limit, "{name} {target} {limit} {size}");
+                    fitted += 1;
+                } else {
+                    assert!(
+                        run.err.contains(" cannot fit: ")
+                            || run.err.contains("a name with this ending"),
+                        "{name} {target} {limit}: {}",
+                        run.err
+                    );
+                    assert!(!place.path(output).exists());
+                    refused += 1;
+                }
+                limit = limit * 5 / 3;
+            }
+        }
+    }
+    println!("{fitted} results under the limit, {refused} refused");
+    assert!(fitted > 200);
+}

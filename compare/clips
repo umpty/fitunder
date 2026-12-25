@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Makes the clips and photos of the comparison in a directory.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "${1:?usage: compare/clips <directory>}"
+cd "$1"
+
+fetch() {
+  [ -s "$1" ] || curl -fsSL --retry 3 --user-agent fitunder-compare/1.0 --output "$1" "$2"
+}
+blender=https://download.blender.org/demo/movies
+fetch steel.zip "$blender/ToS/tears_of_steel_1080p.mov.zip"
+fetch bunny.zip "$blender/BBB/bbb_sunflower_1080p_60fps_normal.mp4.zip"
+fetch talk.y4m https://media.xiph.org/video/derf/y4m/vidyo1_720p_60fps.y4m
+[ -s steel.mov ] || unzip -p steel.zip tears_of_steel_1080p.mov > steel.mov
+[ -s bunny.mp4 ] || unzip -p bunny.zip bbb_sunflower_1080p_60fps_normal.mp4 > bunny.mp4
+commons=https://upload.wikimedia.org/wikipedia/commons
+fetch sign.jpg "$commons/7/73/%2286_the_Arch%22_sign.jpg"
+fetch crowd.jpg "$commons/1/17/%221._Mai_im_Grunewald%22_Demonstration_in_Berlin_at_1st_of_May_2018_01.jpg"
+fetch print.jpg "$commons/9/9f/%22A_Ruffian_Spares_the_Life_of_a_Poor_Man%22%2C_Folio_4v_from_a_Mantiq_al-tair_%28Language_of_the_Birds%29_MET_DP247741.jpg"
+
+encode() {
+  ffmpeg -nostdin -v error -y "$@"
+}
+h264=(-c:v libx264 -preset fast -crf 14 -pix_fmt yuv420p -c:a aac -ac 2 -b:a 192k)
+encode -ss 60 -t 20 -i steel.mov -map 0:v:0 -map 0:a:0 "${h264[@]}" film.mp4
+encode -ss 75 -t 20 -i bunny.mp4 -map 0:v:0 -map 0:a:0 "${h264[@]}" game.mp4
+encode -i talk.y4m -ss 60 -t 10 -i steel.mov -map 0:v:0 -map 1:a:0 "${h264[@]}" talk.mp4
+
+hlg="crop=1424:800,scale=1920:1080,zscale=tin=bt709:min=bt709:pin=bt709:rin=tv:t=arib-std-b67:p=bt2020:m=bt2020nc:r=tv:npl=1000,format=yuv420p10le"
+encode -ss 130 -t 12 -i steel.mov -map 0:v:0 -map 0:a:0 -vf "$hlg" -c:v libx265 -preset veryfast -crf 14 -x265-params log-level=error \
+  -tag:v hvc1 -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -c:a aac -ac 2 -b:a 192k flat.mov
+encode -display_rotation 90 -i flat.mov -c copy -metadata location=+52.3676+004.9041/ -metadata make=Phone \
+  -metadata creation_time=2026-01-02T03:04:05Z phone.mov
+
+mkdir -p frames
+cp "$here/screen.html" "$here/screen.js" frames
+docker run --rm --volume "$PWD/frames:/frames" --env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 mcr.microsoft.com/playwright:v1.65.2-noble \
+  sh -c 'mkdir /tmp/recorder && cd /tmp/recorder && npm install --silent playwright@1.65.2 && cp /frames/screen.js . && node screen.js'
+encode -framerate 30 -i frames/%04d.png -vf scale=out_color_matrix=bt709 -c:v libx264 -preset veryfast -crf 8 -pix_fmt yuv420p \
+  -color_primaries bt709 -color_trc bt709 -colorspace bt709 screen.mp4
+cp frames/0100.png screen.png
+rm -r flat.mov frames
