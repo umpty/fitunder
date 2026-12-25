@@ -12,4 +12,9 @@ runs the lint, tests and audit of CI. `make fmt` formats. A change is ready when
 
 - Rust through [rustup](https://rustup.rs); the toolchain is pinned in `rust-toolchain.toml`
 - make
+- ffmpeg with libx264 and libsvtav1, for the tests
 - `make setup` installs the remaining tools
+
+## Deviations
+
+- The modules that compute with pixels, coefficients and times allow numeric casts that lose precision, each once and with its reason in `src/lib.rs`. Such a cast stands in nearly every line there, and the values are bounded when they are read.
