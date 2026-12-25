@@ -252,6 +252,12 @@ impl Stream {
         let aspect = aspect
             .filter(|aspect| (0.1..10.0).contains(aspect))
             .unwrap_or(1.0);
+        // Nobody sees less than this, and it only makes the numbers odd.
+        let aspect = if (aspect - 1.0).abs() < 0.02 {
+            1.0
+        } else {
+            aspect
+        };
         // Growing the shorter side keeps every pixel there is.
         let (wide, high) = if aspect >= 1.0 {
             (f64::from(width) * aspect, f64::from(height))
@@ -336,7 +342,7 @@ mod tests {
 
     const PHONE: &str = r#"{"streams":[
         {"index":0,"codec_type":"video","codec_name":"hevc","width":3840,"height":2160,
-         "sample_aspect_ratio":"1:1","avg_frame_rate":"18000/301","r_frame_rate":"60/1",
+         "sample_aspect_ratio":"801:800","avg_frame_rate":"18000/301","r_frame_rate":"60/1",
          "color_transfer":"arib-std-b67","color_space":"bt2020nc","duration":"12.5",
          "disposition":{"default":1},"tags":{"creation_time":"2026-01-01"},
          "side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,

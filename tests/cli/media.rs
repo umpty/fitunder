@@ -495,6 +495,8 @@ fn hundreds_of_combinations_stay_under_the_limit() {
                     "--for",
                     target,
                     "--overwrite",
+                    "--threads",
+                    "4",
                     "-o",
                     output,
                 ];
