@@ -21,6 +21,8 @@ const NEARLY_ENOUGH: f64 = 0.9;
 const MOST_TRIES: usize = 8;
 /// Fewer bits per second than this make no video.
 const LEAST_VIDEO: f64 = 6_000.0;
+/// More than this changes nothing, and the AV1 encoder of SVT refuses it.
+const MOST_VIDEO: f64 = 1e8;
 /// Pixels in the samples that versions are compared by, over all pictures.
 const SAMPLE_PIXELS: f64 = 3e8;
 const LONGEST_SAMPLE: f64 = 10.0;
@@ -251,7 +253,7 @@ impl Film<'_> {
 
     /// Finds the best shape by encoding pieces of the video in several.
     fn choose(&self, sizes: &Sizes) -> Result<(Shape, Sample)> {
-        let bits = self.bits().max(LEAST_VIDEO);
+        let bits = self.bits().clamp(LEAST_VIDEO, MOST_VIDEO);
         let first = sizes.first_step(bits);
         let rows = |step: u32| {
             sizes
