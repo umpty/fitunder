@@ -251,6 +251,12 @@ impl Film<'_> {
         format!("[{input}:{}]{}", video.index, filters.join(","))
     }
 
+    /// Half the pictures per second, as long as enough of them are left.
+    fn slower(&self, shape: Shape) -> Option<Shape> {
+        const FEWEST: f64 = 4.0;
+        slower(shape).filter(|shape| shape.rate * self.seconds >= FEWEST)
+    }
+
     /// Finds the best shape by encoding pieces of the video in several.
     fn choose(&self, sizes: &Sizes) -> Result<(Shape, Sample)> {
         let bits = self.bits().clamp(LEAST_VIDEO, MOST_VIDEO);
@@ -285,7 +291,7 @@ impl Film<'_> {
             }
             Ok(worth.is_finite().then_some(worth))
         })?;
-        while let Some(shape) = slower(best.1) {
+        while let Some(shape) = self.slower(best.1) {
             let score = score(shape)?;
             let least_gain = if shape.rate < SMOOTH {
                 WORTH_OF_SMOOTH
@@ -451,10 +457,16 @@ impl Film<'_> {
                 height: even(shape.height),
                 rate: shape.rate,
             };
-            shape = match slower(next) {
-                Some(slower) if next.width.min(next.height) >= least => slower,
-                _ => return Err(self.work.impossible(Obstacle::Floor(smallest))),
-            };
+            if next.width.min(next.height) < least {
+                // The encoder may have refused every time, and then there is no size.
+                let is_known = smallest < u64::MAX;
+                return Err(self.work.impossible(if is_known {
+                    Obstacle::Floor(smallest)
+                } else {
+                    Obstacle::NoRoom
+                }));
+            }
+            shape = self.slower(next).unwrap_or(next);
         }
     }
 

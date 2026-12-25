@@ -372,6 +372,25 @@ fn an_animated_gif_becomes_a_video() {
 }
 
 #[test]
+fn a_single_picture_is_still_a_video() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=640x360:rate=30:duration=0.04 -c:v libx264 -qp 6 one.mkv",
+    );
+    for limit in ["3KB", "8KB"] {
+        place
+            .run(&[limit, "one.mkv", "-o", "one.mp4", "--overwrite"])
+            .succeeded();
+        let answer = probe(&place, "one.mp4");
+        assert_eq!(streams(&answer, "video").len(), 1);
+    }
+    let run = place.run(&["1600B", "one.mkv"]);
+    let run = run.failed_with("one.mkv cannot fit: ");
+    assert!(!run.err.contains("GB"), "{}", run.err);
+}
+
+#[test]
 fn a_recording_without_a_length_is_measured() {
     let place = Place::new();
     ffmpeg(
@@ -584,6 +603,7 @@ fn hundreds_of_combinations_stay_under_the_limit() {
                     assert!(size < limit, "{name} {target} {limit} {size}");
                     fitted += 1;
                 } else {
+                    assert!(!run.err.contains(" GB"), "{}", run.err);
                     assert!(
                         run.err.contains(" cannot fit: ")
                             || run.err.contains("a name with this ending"),
