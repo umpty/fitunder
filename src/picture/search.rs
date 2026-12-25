@@ -310,7 +310,7 @@ fn walk(
 }
 
 fn decoded(bytes: &[u8]) -> Option<Picture> {
-    super::decode::decode(bytes, crate::kind::PictureKind::Jpeg).ok()
+    super::decode::plain_jpeg(bytes).ok()
 }
 
 /// The finest steps whose result is under the limit, and that result.

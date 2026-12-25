@@ -50,6 +50,16 @@ fn never_replaces_the_original() {
 }
 
 #[test]
+fn says_where_it_cannot_write() {
+    let place = Place::new();
+    place.write("a.bmp", picture());
+    place
+        .run(&["5KB", "a.bmp", "-o", "missing/b.png"])
+        .failed_with("cannot write missing: ");
+    assert_eq!(place.names(), ["a.bmp"]);
+}
+
+#[test]
 fn reads_and_writes_pipes() {
     let place = Place::new();
     let mut child = place

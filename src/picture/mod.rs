@@ -32,6 +32,9 @@ pub(crate) struct Picture {
     pub(crate) profile: Option<Profile>,
 }
 
+/// What decoding changed already, because no result can have it.
+pub(crate) type Changes = Vec<&'static str>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Pixels {
     Grey(Vec<u8>),
@@ -162,7 +165,7 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
     } else {
         decode::decode(file, kind)
     };
-    let picture = picture.map_err(unreadable)?;
+    let (picture, changes) = picture.map_err(unreadable)?;
     let was = (picture.width, picture.height);
     let has_transparency = matches!(picture.pixels, Pixels::Rgba(_));
     let is_flattened = has_transparency && wanted == Some(Format::Jpeg);
@@ -194,7 +197,7 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
         Metadata::Keep => Traces::default(),
         Metadata::Remove => tells.traces,
     };
-    let mut fitted = described(best, kind, was);
+    let mut fitted = described(best, kind, was, &changes);
     fitted.removed = removed;
     if is_flattened {
         fitted.left_out.push("transparency".to_owned());
@@ -270,7 +273,7 @@ fn tells(file: &[u8], kind: PictureKind) -> Tells {
     Tells { traces, exif }
 }
 
-fn described(best: Encoded, kind: PictureKind, was: (u32, u32)) -> Fitted {
+fn described(best: Encoded, kind: PictureKind, was: (u32, u32), changes: &Changes) -> Fitted {
     let name = match kind {
         PictureKind::Jpeg => "JPEG",
         PictureKind::Png => "PNG",
@@ -289,7 +292,11 @@ fn described(best: Encoded, kind: PictureKind, was: (u32, u32)) -> Fitted {
     let detail = if best.is_exact {
         Detail {
             name: "image",
-            is: format!("{is}, pixels unchanged"),
+            is: if changes.is_empty() {
+                format!("{is}, pixels unchanged")
+            } else {
+                format!("{is}, {}", changes.join(", "))
+            },
             was: (name != format).then_some(was),
         }
     } else {

@@ -156,8 +156,8 @@ impl Codec {
             Self::Aom => {
                 let speed = match rate {
                     Rate::Average(_) => "8",
-                    _ if work < 2e9 => "5",
-                    _ => "6",
+                    _ if work < 2e9 => "6",
+                    _ => "8",
                 };
                 add(&["-c:v", "libaom-av1", "-cpu-used", speed, "-row-mt", "1"]);
                 add(&["-threads", &threads]);

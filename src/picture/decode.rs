@@ -7,7 +7,7 @@ use image::metadata::Orientation;
 use image::{ColorType, DynamicImage, ImageDecoder, ImageError, Limits};
 
 use super::colour::Profile;
-use super::{Picture, Pixels};
+use super::{Changes, Picture, Pixels};
 use crate::jpeg::LARGEST_SIDE;
 use crate::kind::PictureKind;
 
@@ -21,7 +21,7 @@ const MOST_MEMORY: u64 = MOST_PIXELS * 8;
 /// # Errors
 ///
 /// Says why when the file is damaged, animated, or larger than any real picture.
-pub(super) fn decode(bytes: &[u8], kind: PictureKind) -> Result<Picture, String> {
+pub(super) fn decode(bytes: &[u8], kind: PictureKind) -> Result<(Picture, Changes), String> {
     let input = Cursor::new(bytes);
     let explain = |error: ImageError| error.to_string();
     match kind {
@@ -78,7 +78,7 @@ fn limits() -> Limits {
     limits
 }
 
-fn read(mut decoder: impl ImageDecoder) -> Result<Picture, String> {
+fn read(mut decoder: impl ImageDecoder) -> Result<(Picture, Changes), String> {
     let explain = |error: ImageError| error.to_string();
     decoder.set_limits(limits()).map_err(explain)?;
     let (width, height) = decoder.dimensions();
@@ -94,6 +94,11 @@ fn read(mut decoder: impl ImageDecoder) -> Result<Picture, String> {
         decoder.color_type(),
         ColorType::L8 | ColorType::L16 | ColorType::La8 | ColorType::La16
     );
+    let mut changes = Changes::new();
+    let values = u16::from(decoder.color_type().channel_count());
+    if decoder.color_type().bits_per_pixel() / values > 8 {
+        changes.push("8 bits per colour");
+    }
     let profile = decoder.icc_profile().ok().flatten();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut image = DynamicImage::from_decoder(decoder).map_err(explain)?;
@@ -125,7 +130,11 @@ fn read(mut decoder: impl ImageDecoder) -> Result<Picture, String> {
         profile: None,
     };
     if let Some(profile) = profile {
-        picture.profile = Profile::settle(&profile, &mut picture.pixels);
+        let (profile, is_converted) = Profile::settle(&profile, &mut picture.pixels);
+        picture.profile = profile;
+        if is_converted {
+            changes.push("colours converted to sRGB");
+        }
     }
-    Ok(picture)
+    Ok((picture, changes))
 }

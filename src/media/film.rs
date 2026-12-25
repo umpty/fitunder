@@ -424,7 +424,7 @@ impl Film<'_> {
         loop {
             let smallest = match self.encoders.video {
                 Codec::H264 => self.two_passes(shape, sample)?,
-                Codec::Svt | Codec::Aom => self.steps(shape)?,
+                Codec::Svt | Codec::Aom => self.steps(shape, sample)?,
             };
             let Some(smallest) = smallest else {
                 return Ok(shape);
@@ -479,12 +479,17 @@ impl Film<'_> {
     }
 
     /// Steps of constant quality, which this codec does better than two passes.
-    fn steps(&self, shape: Shape) -> Result<Option<u64>> {
+    fn steps(&self, shape: Shape, sample: &Sample) -> Result<Option<u64>> {
         /// How much a level changes the size, as an exponent.
         const PER_LEVEL: f64 = 0.055;
         const COARSEST: f64 = 63.0;
         const FINEST: f64 = 20.0;
-        let mut level = 40.0_f64;
+        const MIDDLE: u32 = 40;
+        // The samples tell about where to start, which saves whole passes.
+        let spent = self.try_sample(shape, sample, Rate::Constant(MIDDLE))?;
+        let excess = spent.map_or(0.0, |spent| (spent.max(1.0) / self.bits()).ln());
+        let level = f64::from(MIDDLE) + excess / PER_LEVEL;
+        let mut level = level.round().clamp(FINEST, COARSEST);
         let mut tries = Tries::default();
         let mut bracket = Bracket::default();
         for attempt in 0..MOST_TRIES {

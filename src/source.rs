@@ -79,3 +79,21 @@ impl Source {
 fn time(metadata: &Metadata) -> Option<SystemTime> {
     metadata.modified().ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_to_the_original_is_noticed() {
+        let name = format!("fitunder-test-source-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::write(&path, b"%PDF-1.7").unwrap();
+        let source = Source::open(&path, &path).unwrap();
+        assert!(source.check_unchanged().is_ok());
+        fs::write(&path, b"%PDF-1.7 and more").unwrap();
+        assert!(matches!(source.check_unchanged(), Err(Problem::Changed(_))));
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(source.check_unchanged(), Err(Problem::Changed(_))));
+    }
+}

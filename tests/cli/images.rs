@@ -315,3 +315,19 @@ fn names_what_decodes_a_photo() {
         .failed_with("HEIC and AVIF images need heif-dec, which is not installed");
     assert_eq!(place.names(), ["a.heic"]);
 }
+
+#[test]
+fn says_when_an_exact_copy_has_fewer_bits() {
+    let place = Place::new();
+    let deep = image::ImageBuffer::from_fn(90, 40, |x, y| image::Luma([(x * y * 17) as u16]));
+    place.write(
+        "deep.png",
+        encoded(DynamicImage::ImageLuma16(deep), ImageFormat::Png),
+    );
+    let run = place.run(&["90KB", "deep.png"]).succeeded();
+    assert!(
+        run.out.contains("PNG 90x40, 8 bits per colour\n"),
+        "{}",
+        run.out
+    );
+}
