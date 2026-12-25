@@ -21,6 +21,8 @@ const NEARLY_ENOUGH: f64 = 0.9;
 const MOST_TRIES: usize = 8;
 /// Fewer bits per second than this make no video.
 const LEAST_VIDEO: f64 = 6_000.0;
+/// More than this changes nothing, and the AV1 encoder of SVT refuses it.
+const MOST_VIDEO: f64 = 1e8;
 /// Pixels in the samples that versions are compared by, over all pictures.
 const SAMPLE_PIXELS: f64 = 3e8;
 const LONGEST_SAMPLE: f64 = 10.0;
@@ -80,7 +82,7 @@ pub(super) fn fit(work: &Work, encoders: &Encoders) -> Result<Fitted> {
         rest: 0.0,
     };
     let audio = film.sound()?;
-    let sizes = Sizes::new(video);
+    let sizes = Sizes::new(video, encoders.video.least_side());
     let (shape, sample) = film.choose(&sizes)?;
     let shape = film.encode(shape, &sample)?;
 
@@ -249,9 +251,15 @@ impl Film<'_> {
         format!("[{input}:{}]{}", video.index, filters.join(","))
     }
 
+    /// Half the pictures per second, as long as enough of them are left.
+    fn slower(&self, shape: Shape) -> Option<Shape> {
+        const FEWEST: f64 = 4.0;
+        slower(shape).filter(|shape| shape.rate * self.seconds >= FEWEST)
+    }
+
     /// Finds the best shape by encoding pieces of the video in several.
     fn choose(&self, sizes: &Sizes) -> Result<(Shape, Sample)> {
-        let bits = self.bits().max(LEAST_VIDEO);
+        let bits = self.bits().clamp(LEAST_VIDEO, MOST_VIDEO);
         let first = sizes.first_step(bits);
         let rows = |step: u32| {
             sizes
@@ -283,7 +291,7 @@ impl Film<'_> {
             }
             Ok(worth.is_finite().then_some(worth))
         })?;
-        while let Some(shape) = slower(best.1) {
+        while let Some(shape) = self.slower(best.1) {
             let score = score(shape)?;
             let least_gain = if shape.rate < SMOOTH {
                 WORTH_OF_SMOOTH
@@ -433,6 +441,7 @@ impl Film<'_> {
     /// Encodes the whole video, smaller when the codec cannot get it under the
     /// limit in this shape.
     fn encode(&self, shape: Shape, sample: &Sample) -> Result<Shape> {
+        let least = self.encoders.video.least_side().max(32);
         let mut shape = shape;
         loop {
             let smallest = match self.encoders.video {
@@ -448,10 +457,16 @@ impl Film<'_> {
                 height: even(shape.height),
                 rate: shape.rate,
             };
-            shape = match slower(next) {
-                Some(slower) if next.width.min(next.height) >= 32 => slower,
-                _ => return Err(self.work.impossible(Obstacle::Floor(smallest))),
-            };
+            if next.width.min(next.height) < least {
+                // The encoder may have refused every time, and then there is no size.
+                let is_known = smallest < u64::MAX;
+                return Err(self.work.impossible(if is_known {
+                    Obstacle::Floor(smallest)
+                } else {
+                    Obstacle::NoRoom
+                }));
+            }
+            shape = self.slower(next).unwrap_or(next);
         }
     }
 

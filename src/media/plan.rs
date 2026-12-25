@@ -39,9 +39,11 @@ pub(super) struct Sizes {
 }
 
 impl Sizes {
-    pub(super) fn new(video: &Video) -> Self {
+    /// The sizes for an encoder that takes no side shorter than `least`.
+    pub(super) fn new(video: &Video, least: u32) -> Self {
         let (width, height) = (f64::from(video.size.0), f64::from(video.size.1));
         let factor = (LONGEST_SIDE / width.max(height)).min(1.0);
+        let factor = factor.max(f64::from(least) / width.min(height));
         Self {
             full: (width * factor, height * factor),
             rate: capped_rate(video.rate),
@@ -196,7 +198,7 @@ mod tests {
 
     #[test]
     fn sizes_are_even_and_keep_the_proportions() {
-        let sizes = Sizes::new(&video(7681, 4321, 240.0));
+        let sizes = Sizes::new(&video(7681, 4321, 240.0), 1);
         let shapes: Vec<Shape> = (0..).map_while(|step| sizes.shape(step)).collect();
         assert_eq!((shapes[0].width, shapes[0].height), (3840, 2160));
         assert!(shapes.len() > 10);
@@ -210,16 +212,18 @@ mod tests {
 
     #[test]
     fn a_tiny_video_keeps_its_size() {
-        let sizes = Sizes::new(&video(64, 1, 25.0));
+        let sizes = Sizes::new(&video(64, 1, 25.0), 1);
         let shape = sizes.shape(0).unwrap();
         assert_eq!((shape.width, shape.height), (64, 2));
         assert_eq!(sizes.shape(1), None);
         assert_eq!(sizes.first_step(10.0), 0);
+        let shape = Sizes::new(&video(66, 34, 25.0), 64).shape(0).unwrap();
+        assert_eq!((shape.width, shape.height), (124, 64));
     }
 
     #[test]
     fn fewer_bits_mean_fewer_pixels() {
-        let sizes = Sizes::new(&video(1920, 1080, 30.0));
+        let sizes = Sizes::new(&video(1920, 1080, 30.0), 1);
         assert_eq!(sizes.first_step(20e6), 0);
         let steps = [4e6, 1e6, 2e5, 1e3].map(|bits| sizes.first_step(bits));
         assert!(steps.is_sorted() && steps[0] < steps[1]);

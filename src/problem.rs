@@ -51,7 +51,7 @@ pub(crate) enum Problem {
 pub(crate) enum Obstacle {
     #[error("the smallest version that is still of use takes {}", size(*.0))]
     Floor(u64),
-    #[error("the limit leaves no room for any file of its kind")]
+    #[error("the limit leaves no room for a version that is still of use")]
     NoRoom,
 }
 

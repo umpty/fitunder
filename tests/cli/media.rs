@@ -134,7 +134,8 @@ fn every_video_is_under_its_limit() {
                 assert_eq!(streams(&probe(&place, &output), "video").len(), 1);
                 fitted += 1;
             } else {
-                run.failed_with(&format!("{name} cannot fit: the smallest version"));
+                let run = run.failed_with(&format!("{name} cannot fit: the "));
+                assert!(!run.err.contains(" GB"), "{}", run.err);
                 assert!(!place.path(&output).exists());
                 assert!(limit < 9, "{name} {limit}");
             }
@@ -317,6 +318,25 @@ fn the_web_gets_newer_codecs() {
     assert_eq!(streams(&answer, "audio")[0]["codec_name"], "opus");
     assert!(place.read("a-under-70KB.mp4").len() < 70_000);
 
+    // Its encoder takes no side under 64 pixels and no more than 100 Mbit/s.
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=66x34:rate=15:duration=1 -c:v ffv1 tiny.mkv",
+    );
+    for limit in ["3KB", "9KB", "90MB"] {
+        place
+            .run(&[
+                "--for",
+                "web",
+                limit,
+                "tiny.mkv",
+                "-o",
+                "tiny.mp4",
+                "--overwrite",
+            ])
+            .succeeded();
+    }
+
     ffmpeg(&place, "-i a.mov -vn sound.wav");
     place
         .run(&["--for", "web", "20KB", "sound.wav"])
@@ -350,6 +370,25 @@ fn an_animated_gif_becomes_a_video() {
         .map(|rectangle| colour(&place, "half-under-10KB.mp4", rectangle));
     assert!(left[2] > 200 && left[0] < 60, "{left:?}");
     assert!(right.iter().all(|&value| value > 240), "{right:?}");
+}
+
+#[test]
+fn a_single_picture_is_still_a_video() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=640x360:rate=30:duration=0.04 -c:v libx264 -qp 6 one.mkv",
+    );
+    for limit in ["3KB", "8KB"] {
+        place
+            .run(&[limit, "one.mkv", "-o", "one.mp4", "--overwrite"])
+            .succeeded();
+        let answer = probe(&place, "one.mp4");
+        assert_eq!(streams(&answer, "video").len(), 1);
+    }
+    let run = place.run(&["1600B", "one.mkv"]);
+    let run = run.failed_with("one.mkv cannot fit: ");
+    assert!(!run.err.contains("GB"), "{}", run.err);
 }
 
 #[test]
@@ -565,6 +604,7 @@ fn hundreds_of_combinations_stay_under_the_limit() {
                     assert!(size < limit, "{name} {target} {limit} {size}");
                     fitted += 1;
                 } else {
+                    assert!(!run.err.contains(" GB"), "{}", run.err);
                     assert!(
                         run.err.contains(" cannot fit: ")
                             || run.err.contains("a name with this ending"),
