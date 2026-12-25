@@ -22,6 +22,33 @@ const WRONG_USAGE: u8 = 2;
 const MOST_THREADS: i64 = 256;
 
 const HELP: &str = "\
+10MB is ten million bytes and 10MiB a little more. When a file cannot get under
+the limit there is no result, and a message says why.
+
+Location, dates, device, author and descriptions are left out, and the output
+names what was there. Orientation and colours stay right.
+
+A video or sound that fits already is copied and not encoded again. PDFs keep
+everything but the quality of their images, and signed or encrypted ones are not
+changed.
+
+With --json every line is one file:
+  input          the file
+  output         the result
+  limit          the size in bytes that the result is under
+  size           bytes of the result
+  original_size  bytes of the file
+  details        what became of each part: part, is and was. was is null when
+                 nothing changed
+  removed        the kinds of metadata that were left out
+  left_out       parts of the file that the result does not have
+  ssim           similarity with the original from 0 to 1, or null when no
+                 pixel changed
+or, when it failed:
+  input          the file
+  error          what went wrong
+  impossible     whether the limit is too small, and nothing else is wrong
+
 Exit codes:
   0    every file has a result under the limit
   1    a file could not be read or written, or cannot fit
@@ -29,8 +56,10 @@ Exit codes:
   130  stopped by Ctrl-C
   143  stopped by a termination signal
 
-Example:
-  fitunder 10MB clip.mov";
+Examples:
+  fitunder 10MB clip.mov
+  fitunder 25MB --mail holiday.mov scan.pdf
+  fitunder 500KB --output small.jpg photo.heic";
 
 /// Makes a video, image, audio file or PDF fit under a size limit, with the best quality that fits
 #[expect(
@@ -38,13 +67,13 @@ Example:
     reason = "each one is an option of its own"
 )]
 #[derive(Debug, Parser)]
-#[command(name = "fitunder", version, after_help = HELP)]
+#[command(name = "fitunder", version, after_help = HELP, max_term_width = 80)]
 struct Cli {
     /// The size that every result stays under, such as 10MB, 500KB or 8MiB
-    #[arg(required_unless_present_any = ["completions", "man"])]
+    #[arg(required = true)]
     limit: Option<Limit>,
     /// The files, which are never changed. - reads standard input
-    #[arg(value_name = "FILE", required_unless_present_any = ["completions", "man"])]
+    #[arg(value_name = "FILE", required = true)]
     files: Vec<PathBuf>,
     /// Write the result here. - writes to standard output [default: next to the
     /// original, as in clip-under-10MB.mp4]

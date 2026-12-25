@@ -33,6 +33,10 @@ const SAMPLE_ROWS: u32 = 720;
 /// versions that did not get exactly the same size.
 const WORTH_OF_DOUBLE: f64 = 1.5;
 
+/// What a step to a larger size is worth in decibels. Every piece of the samples
+/// starts with a whole picture, which costs large sizes more than it does in the
+/// whole video.
+const WORTH_OF_SIZE: f64 = 0.1;
 /// What motion is worth in decibels, because the similarity of single pictures
 /// does not tell how they follow each other. Films have this many per second.
 const SMOOTH: f64 = 23.0;
@@ -265,15 +269,18 @@ impl Film<'_> {
 
         let score = |shape: Shape| self.score(shape, &sample, bits);
         let mut best = (f64::NEG_INFINITY, shape);
+        let mut best_worth = f64::NEG_INFINITY;
         climb(largest..=sizes.last_step(), first, |step| {
             let Some(shape) = sizes.shape(step) else {
                 return Ok(None);
             };
             let score = score(shape)?;
-            if score > best.0 {
+            let worth = score - WORTH_OF_SIZE * f64::from(step);
+            if worth > best_worth {
+                best_worth = worth;
                 best = (score, shape);
             }
-            Ok(score.is_finite().then_some(score))
+            Ok(worth.is_finite().then_some(worth))
         })?;
         while let Some(shape) = slower(best.1) {
             let score = score(shape)?;
@@ -406,8 +413,13 @@ impl Film<'_> {
         })
     }
 
-    /// The similarity of the result, at the places where the samples are from.
+    /// The similarity of the whole result, in the shape of the samples.
     fn similarity(&self, sample: &Sample) -> Result<f64> {
+        let sample = &Sample {
+            shape: sample.shape,
+            starts: vec![0.0],
+            length: self.seconds,
+        };
         self.work.job.status.show("measuring");
         let mut inputs = pieces_of(sample, &self.work.input.arguments());
         let filters: Vec<String> = (0..inputs.len())

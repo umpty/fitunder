@@ -1,7 +1,7 @@
 //! The way of one file from the original to the result.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::destination::{Destination, Place};
@@ -105,6 +105,16 @@ fn publish(fitted: Fitted, job: &Job, source: &Source) -> Result<Outcome> {
 fn spool(workspace: &Workspace) -> Result<PathBuf> {
     let path = workspace.path("input");
     let mut file = File::create_new(&path).map_err(Problem::Input)?;
-    io::copy(&mut io::stdin().lock(), &mut file).map_err(Problem::Input)?;
-    Ok(path)
+    let mut input = io::stdin().lock();
+    let mut buffer = vec![0; 1 << 16];
+    // On Linux io::copy locks the file while it waits for the pipe, and then a
+    // signal could not remove it.
+    loop {
+        let count = match input.read(&mut buffer) {
+            Ok(0) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result.map_err(Problem::Input)?,
+        };
+        file.write_all(&buffer[..count]).map_err(Problem::Input)?;
+    }
 }
