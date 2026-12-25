@@ -17,22 +17,22 @@ Anybody with a file and a limit who is at home in a terminal, and scripts that s
 
 ## Prior art
 
-Run on the clips and photos of [compare](../compare), at the same limits. The scores are there.
+Run on the same clips, photos and documents, at the same limits. The scores are in [compare](../compare/README.md).
 
 | Tool | Used or read | Gets right | Gets wrong | We take |
 |---|---|---|---|---|
-| halfsize 0.3.0 | Used | One command, always under the limit here, brings HDR to ordinary colours | Video only. Picks the resolution from a table, for everything: 240 rows for a screen recording that keeps 762 here. Downloads its own ffmpeg | The name of the limit on the command line |
+| halfsize 0.3.0 | Used | One command, always under the limit here, brings HDR to ordinary colours | Video only. Picks the resolution from a table, whatever the content: 240 rows for a screen recording that keeps 762 here. Downloads its own ffmpeg | The name of the limit on the command line |
 | ffmpeg4discord 0.5.1 | Used | Tries again until it fits | Video only. Keeps the resolution, so that small limits turn into blocks. Counts 10 MB as 10.49 million bytes | Trying again |
 | Constrict | Read, its manual | Scales down for small targets | Video only, a graphical program for Linux | |
 | The two pass recipe | Used | Known everywhere | Over the limit in 6 of 8 tries here. Keeps the resolution, colours of HDR and the location | The baseline to beat |
 | fitfilesize | Used | Images and PDFs, lossless first | Twelve fixed steps, so up to a fifth of the limit stays unused. PDFs go through Ghostscript | Lossless first |
 | filefit 1.3 | Read, its manual | Images, PDFs and office files | Turns the pages of a PDF into pictures when images alone are not enough | |
-| jpegoptim 1.4.7, ImageMagick 6.9 | Used | Fast | Never reduce the size, so that small limits give blocks. Over the limit in 6 of 12 tries | |
+| jpegoptim 1.4.7, ImageMagick 6.9 | Used | Fast | Never reduce the size, so that small limits give blocks. Over the limit in 8 of 12 tries | |
 | Ghostscript 10.0 | Used | Repacks fonts | Has presets and no target. Left a scanned PDF of 8.3 MB at 8.3 MB. Loses the structure that screen readers need | |
 
 ## What makes this one worth using
 
-1. **It measures instead of guessing.** Pieces of the file are encoded in several sizes and paces, each is compared with the original, and the best one is taken. At the same limit the result is closer to the original than that of every tool in the table, by VMAF for video and SSIMULACRA2 for images.
+1. **It measures instead of guessing.** Pieces of the file are encoded in several sizes and paces, each is compared with the original, and the best one is taken. In the [comparison](../compare/README.md) every result scores higher than those of the other tools, by VMAF for video and SSIMULACRA2 for photos, also where theirs are over the limit.
 2. **The limit is a promise.** A result is under the limit, strictly and in the smaller of the two meanings of MB, or there is no result and a message says why.
 3. **One command for video, images, sound and PDF.** Images and PDFs need no other program, except HEIC outside macOS.
 4. **It tells nothing about you.** Location, dates, device and names are left out unless asked for, and the output says what was there.
@@ -99,7 +99,7 @@ Out of scope: a program that changes the original while keeping its size and tim
 ## Choices
 
 - **10MB is ten million bytes.** Some services count 1,048,576 bytes as a megabyte and some do not say. Under the smaller one a file passes in both. `10MiB` means the larger one.
-- **Structural similarity decides, on samples.** In all combinations that were tried it picked the resolution that VMAF also liked best, and every ffmpeg has it, while many are built without VMAF. Motion is not in its number, so fewer pictures per second have to win by a margin.
+- **Structural similarity decides, on samples.** For six combinations of clip and bit rate, each encoded in up to five resolutions, it picked the one that VMAF also liked best, and every ffmpeg has it, while many are built without VMAF. Motion is not in its number, so fewer pictures per second have to win by a margin.
 - **An own JPEG encoder.** Coefficients are computed once and written in any quality, which makes the search fast. The good encoders in Rust are under licenses that a project under MIT cannot use, and the one that is not wrote broken files.
 - **HDR through a table.** ffmpeg has four filters for it, each only in some builds. The table is made here and works in all of them.
 - **PDFs without Ghostscript.** Changing only the images keeps everything else exactly, and a file from a stranger never reaches a PostScript interpreter.

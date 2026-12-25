@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the usual recipe and two other programs on the clips of a directory.
+# Runs the usual recipes and other programs on the clips and photos of a
+# directory.
 set -euo pipefail
 
 cd "${1:?usage: compare/others <directory>}"
@@ -7,10 +8,12 @@ mkdir -p others
 docker run --rm --interactive --volume "$PWD:/clips" node:24-bookworm bash -s << 'INSIDE'
 set -euo pipefail
 apt-get update -qq
-apt-get install -y -qq ffmpeg python3-venv > /dev/null
+apt-get install -y -qq ffmpeg python3-venv jpegoptim imagemagick > /dev/null
 npm install --global --silent halfsize@0.3.0
 python3 -m venv /tools
 /tools/bin/pip install --quiet ffmpeg4discord==0.5.1
+git clone --quiet --depth 1 https://github.com/Gautamstar/fitfilesize /fitfilesize
+/tools/bin/pip install --quiet /fitfilesize
 cd /clips
 while read -r clip limit; do
   name=others/${clip%.*}-$limit
@@ -33,4 +36,13 @@ talk.mp4 400
 screen.mp4 500
 phone.mov 2000
 CLIPS
+for photo in sign crowd print; do
+  for limit in 1000 200; do
+    name=others/$photo-$limit
+    cp "$photo.jpg" "$name-jpegoptim.jpg"
+    jpegoptim --quiet --size="${limit}k" "$name-jpegoptim.jpg"
+    convert "$photo.jpg" -auto-orient -define "jpeg:extent=${limit}kb" "$name-imagemagick.jpg"
+    /tools/bin/fitpdf "$photo.jpg" -t "${limit}kb" -o "$name-fitfilesize.jpg" > /dev/null
+  done
+done
 INSIDE

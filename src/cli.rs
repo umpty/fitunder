@@ -254,8 +254,12 @@ fn run(cli: &Cli, request: &Request) -> ExitCode {
                 report::failure(file, problem)
             }
         };
-        if let Err(error) = print(line.as_bytes()) {
-            return finish(Err(error), ExitCode::FAILURE);
+        match print(line.as_bytes()) {
+            // Nobody reads the report, but the files are still wanted.
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+                return finish(Err(error), ExitCode::FAILURE);
+            }
+            _ => {}
         }
     }
     code

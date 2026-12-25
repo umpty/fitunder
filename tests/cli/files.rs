@@ -77,6 +77,23 @@ fn reads_and_writes_pipes() {
 }
 
 #[test]
+fn a_closed_pipe_does_not_stop_the_work() {
+    let place = Place::new();
+    place.write("a.bmp", picture());
+    place.write("b.bmp", picture());
+    let mut child = place
+        .command(&["5KB", "a.bmp", "b.bmp"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let run = Run::from(child.wait_with_output().unwrap());
+    assert_eq!((run.code, run.err.as_str()), (0, ""));
+    assert_eq!(place.names().len(), 4);
+}
+
+#[test]
 fn takes_any_name() {
     let place = Place::new();
     for name in ["-y.bmp", "a b\u{e9}.bmp", "http:x.bmp", "%d.bmp"] {
