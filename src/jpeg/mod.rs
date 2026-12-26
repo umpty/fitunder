@@ -426,10 +426,14 @@ fn write_code(file: &mut Vec<u8>, table: u8, code: &Code) {
     );
 }
 
-/// Writes a marker, the length and the content of a segment.
+/// What a segment can hold.
+pub(crate) const LONGEST_SEGMENT: usize = 65_533;
+
+/// Writes a marker, the length and the content of a segment, which has at most
+/// [`LONGEST_SEGMENT`] bytes.
 pub(crate) fn segment(file: &mut Vec<u8>, marker: u16, content: &[u8]) {
-    let length =
-        u16::try_from(content.len() + 2).expect("segments are split before they are written");
+    let length = u16::try_from(content.len() + 2)
+        .expect("tables are small, profiles are split, and other content is measured before");
     file.extend(marker.to_be_bytes());
     file.extend(length.to_be_bytes());
     file.extend(content);

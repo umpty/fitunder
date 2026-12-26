@@ -52,27 +52,3 @@ pub(super) fn to_png(job: &Job, file: &[u8]) -> Result<Vec<u8>> {
             .to_owned(),
     ))
 }
-
-/// The block that tells about the photo, found by how it starts.
-pub(super) fn exif(file: &[u8]) -> Option<&[u8]> {
-    const START: &[u8] = b"Exif\0\0";
-    /// What cameras write is much smaller.
-    const LONGEST: usize = 1 << 17;
-    let is_start = |part: &[u8]| {
-        part.starts_with(START) && (part.ends_with(b"II*\0") || part.ends_with(b"MM\0*"))
-    };
-    let start = file.windows(START.len() + 4).position(is_start)? + START.len();
-    Some(&file[start..file.len().min(start + LONGEST)])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_the_block_in_a_photo() {
-        assert_eq!(exif(b"....Exif\0\0MM\0*rest"), Some(&b"MM\0*rest"[..]));
-        assert_eq!(exif(b"Exif\0\0but nothing"), None);
-        assert_eq!(exif(b""), None);
-    }
-}

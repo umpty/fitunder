@@ -2,9 +2,8 @@
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
-use crate::jpeg::container::stripped;
+use super::coding::{Chain, Coding};
 use crate::jpeg::{Coefficients, Colour};
-use crate::metadata::Traces;
 use crate::picture::{Picture, Pixels, Scaling, plain_jpeg};
 
 const MOST_PIXELS: u64 = 300_000_000;
@@ -66,10 +65,10 @@ pub(super) fn candidate(document: &Document, stream: &Stream) -> Option<(u32, u3
         || dict.has(b"Decode")
         || dict.has(b"Matte")
         || dict.has(b"Alternates");
-    let is_known = match stream.filters().ok()?[..] {
-        [b"DCTDecode"] => true,
-        [] | [b"FlateDecode" | b"LZWDecode"] => depth.is_ok_and(|depth| depth == 8),
-        _ => false,
+    let is_known = match Chain::of(document, dict)?.coding() {
+        Coding::Jpeg => true,
+        Coding::Plain => depth.is_ok_and(|depth| depth == 8),
+        Coding::Jpeg2000 | Coding::Other => false,
     };
     let is_candidate = is_image
         && !is_mask
@@ -78,6 +77,15 @@ pub(super) fn candidate(document: &Document, stream: &Stream) -> Option<(u32, u3
         && (FEWEST_PIXELS..MOST_PIXELS).contains(&pixels)
         && space(document, dict).is_some();
     is_candidate.then_some((width, height))
+}
+
+/// Whether this is an image that takes space and cannot be made smaller here.
+pub(super) fn is_stuck(document: &Document, stream: &Stream) -> bool {
+    let is_image = matches!(
+        stream.dict.get(b"Subtype").and_then(Object::as_name),
+        Ok(b"Image")
+    );
+    is_image && candidate(document, stream).is_none()
 }
 
 fn space(document: &Document, dict: &Dictionary) -> Option<Space> {
@@ -131,8 +139,10 @@ pub(super) fn decoded(document: &Document, stream: &Stream) -> Option<Picture> {
     let (width, height) = candidate(document, stream)?;
     let space = space(document, &stream.dict)?;
     let count = width as usize * height as usize;
-    let pixels = if stream.filters().ok()?[..] == [b"DCTDecode"] {
-        let picture = plain_jpeg(&stream.content).ok()?;
+    let chain = Chain::of(document, &stream.dict)?;
+    let pixels = if chain.coding() == Coding::Jpeg {
+        let file = chain.unpacked(stream, chain.outer(), usize::MAX)?;
+        let picture = plain_jpeg(&file).ok()?;
         if (picture.width, picture.height) != (width, height) {
             return None;
         }
@@ -143,7 +153,7 @@ pub(super) fn decoded(document: &Document, stream: &Stream) -> Option<Picture> {
     } else {
         // Predictors add a byte per row, and some writers add a line break.
         let most = count * 3 + height as usize + 1024;
-        let mut values = stream.get_plain_content_with_limit(most).ok()?;
+        let mut values = chain.unpacked(stream, chain.outer(), most)?;
         let depth = if matches!(space, Space::Rgb) { 3 } else { 1 };
         if values.len() < count * depth {
             return None;
@@ -207,16 +217,4 @@ pub(super) fn replace(document: &mut Document, id: ObjectId, bytes: Vec<u8>, siz
         .set("Filter", Object::Name(b"DCTDecode".to_vec()));
     stream.dict.remove(b"DecodeParms");
     stream.set_content(bytes);
-}
-
-/// Leaves out what a photo in the document tells about itself.
-pub(super) fn strip(stream: &mut Stream) -> Traces {
-    let is_jpeg = stream
-        .filters()
-        .is_ok_and(|filters| filters[..] == [b"DCTDecode"]);
-    if is_jpeg && let Some((bytes, traces)) = stripped(&stream.content) {
-        stream.set_content(bytes);
-        return traces;
-    }
-    Traces::default()
 }

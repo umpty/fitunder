@@ -1,7 +1,7 @@
 //! Documents made by the tests, read back with a library of another origin than
 //! the pictures in them.
 
-use lopdf::{Document, Object, Stream, dictionary};
+use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 
 use crate::Place;
 use crate::images::{exif, jpeg, photo};
@@ -9,7 +9,7 @@ use crate::images::{exif, jpeg, photo};
 const TEXT: &[u8] = b"BT /F1 24 Tf 72 700 Td (All of this text has to stay) Tj ET q 360 0 0 240 72 300 cm /Photo Do Q";
 
 /// Pages with text and a photo each, and with everything that tells who made them.
-fn document(pages: u32) -> Document {
+pub(crate) fn document(pages: u32) -> Document {
     let mut document = Document::with_version("1.5");
     let tree = document.new_object_id();
     let font = document.add_object(dictionary! {
@@ -54,13 +54,13 @@ fn document(pages: u32) -> Document {
     document
 }
 
-fn saved(document: &mut Document) -> Vec<u8> {
+pub(crate) fn saved(document: &mut Document) -> Vec<u8> {
     let mut bytes = Vec::new();
     document.save_to(&mut bytes).unwrap();
     bytes
 }
 
-fn contains(bytes: &[u8], part: &[u8]) -> bool {
+pub(crate) fn contains(bytes: &[u8], part: &[u8]) -> bool {
     bytes.windows(part.len()).any(|window| window == part)
 }
 
@@ -188,4 +188,118 @@ fn hostile_documents_end_with_a_message() {
             run.err
         );
     }
+}
+
+#[test]
+fn a_signature_inside_its_field_is_seen() {
+    let place = Place::new();
+    let inline = || dictionary! { "Type" => "Sig", "Contents" => Object::string_literal("x") };
+    for (is_signed, value) in [
+        (true, Object::from(inline())),
+        (true, Object::string_literal("signed somehow")),
+        (false, Object::Null),
+    ] {
+        let mut document = document(1);
+        let field = dictionary! {
+            "FT" => "Sig", "T" => Object::string_literal("Signature"), "V" => value,
+        };
+        let catalog = document
+            .trailer
+            .get(b"Root")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let catalog = document.get_dictionary_mut(catalog).unwrap();
+        catalog.set("AcroForm", dictionary! { "Fields" => vec![field.into()] });
+        let original = saved(&mut document);
+        place.write("a.pdf", &original);
+        let run = place.run(&["30KB", "a.pdf", "-o", "b.pdf", "--overwrite"]);
+        if is_signed {
+            run.failed_with("a.pdf is a signed PDF, and any change would break that");
+            place
+                .run(&["9MB", "a.pdf", "-o", "b.pdf", "--overwrite"])
+                .succeeded();
+            assert_eq!(place.read("b.pdf"), original);
+        } else {
+            run.succeeded();
+        }
+    }
+}
+
+/// A document whose page shows one image with these entries and this content.
+fn scan(entries: &Dictionary, content: Vec<u8>) -> Vec<u8> {
+    let mut document = document(1);
+    for object in document.objects.values_mut() {
+        if let Ok(stream) = object.as_stream_mut()
+            && stream.dict.has(b"Subtype")
+        {
+            stream.dict = entries.clone();
+            stream.dict.set("Subtype", "Image");
+            stream.set_content(content.clone());
+        }
+    }
+    saved(&mut document)
+}
+
+#[test]
+fn a_scan_behind_two_filters_is_made_smaller() {
+    let place = Place::new();
+    let pixels = photo(400, 300).into_raw();
+    let digits: String = pixels.iter().map(|byte| format!("{byte:02x}")).collect();
+    let entries = dictionary! {
+        "Width" => 400, "Height" => 300, "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+        "Filter" => vec![Object::Name(b"ASCIIHexDecode".to_vec())],
+    };
+    place.write("a.pdf", scan(&entries, (digits + ">").into_bytes()));
+    let run = place.run(&["20KB", "a.pdf"]).succeeded();
+    assert!(run.out.contains("SSIM 0."), "{}", run.out);
+    let result = Document::load_mem(&place.read("a-under-20KB.pdf")).unwrap();
+    let page = result.page_iter().next().unwrap();
+    let images = result.get_page_images(page).unwrap();
+    assert!(image::load_from_memory(images[0].content).is_ok());
+
+    let run = place.run(&["900KB", "a.pdf"]).succeeded();
+    assert!(run.out.contains("content unchanged"), "{}", run.out);
+}
+
+#[test]
+fn says_which_images_stand_in_the_way() {
+    let place = Place::new();
+    let mut state = 1_u32;
+    let noise: Vec<u8> = (0..90_000)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect();
+    let entries = dictionary! {
+        "Width" => 1000, "Height" => 1000, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 1,
+        "Filter" => "CCITTFaxDecode",
+    };
+    place.write("a.pdf", scan(&entries, noise));
+    let run = place
+        .run(&["50KB", "a.pdf"])
+        .failed_with("a.pdf cannot fit: ");
+    let reason = "because it has 1 image in a format that fitunder cannot make smaller";
+    assert!(run.err.contains(reason), "{}", run.err);
+}
+
+#[test]
+fn a_document_for_archives_is_none_afterwards() {
+    let place = Place::new();
+    let mut document = document(1);
+    for object in document.objects.values_mut() {
+        if let Ok(stream) = object.as_stream_mut()
+            && stream.content == b"<x:xmpmeta/>"
+        {
+            stream.set_content(b"<x pdfaid:part='2' dc:creator='me'/>".to_vec());
+        }
+    }
+    place.write("a.pdf", saved(&mut document));
+    let run = place.run(&["9MB", "a.pdf"]).succeeded();
+    assert!(
+        run.out.contains("left out  the marker of PDF/A"),
+        "{}",
+        run.out
+    );
 }

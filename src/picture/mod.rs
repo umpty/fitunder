@@ -1,5 +1,6 @@
 //! Images: found with the best similarity that a size allows.
 
+mod boxes;
 mod colour;
 mod decode;
 mod heif;
@@ -10,14 +11,15 @@ pub(crate) mod similarity;
 
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
-use image::{AnimationDecoder, ImageDecoder};
+use image::{AnimationDecoder, ImageDecoder, ImageResult};
 
 use crate::fitted::{Content, Detail, Fitted, Job};
 use crate::jpeg::container::{APPLICATION_1, EXIF, stripped};
-use crate::jpeg::{Layout, segment};
+use crate::jpeg::{LONGEST_SEGMENT, Layout, segment};
 use crate::kind::PictureKind;
-use crate::metadata::{Metadata, Traces, pages, upright};
+use crate::metadata::{Metadata, Trace, Traces, pages, upright};
 use crate::problem::{Obstacle, Problem, Result};
+use crate::text::list;
 use colour::Profile;
 pub(crate) use decode::plain_jpeg;
 pub(crate) use search::finest;
@@ -133,21 +135,13 @@ pub(crate) fn is_animated(gif: &[u8]) -> bool {
 
 /// Finds the version of an image that is closest to it and under the limit.
 pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
-    let wanted = match job.destination.extension().as_deref() {
-        None => None,
-        Some("jpg" | "jpeg") => Some(Format::Jpeg),
-        Some("png") => Some(Format::Png),
-        Some(_) => {
-            return Err(Problem::Extension {
-                path: job.path.to_owned(),
-                is: if matches!(kind, PictureKind::Jpeg | PictureKind::Heif) {
-                    "jpg"
-                } else {
-                    "png"
-                },
-            });
-        }
-    };
+    let wanted = wanted(job, kind)?;
+    if let Some(name) = animation(file, kind) {
+        return Err(Problem::Unsupported {
+            path: job.path.to_owned(),
+            what: format!("an animated {name} image"),
+        });
+    }
     if kind == PictureKind::Jpeg
         && wanted != Some(Format::Png)
         && let Some(fitted) = untouched(job, file)
@@ -165,7 +159,10 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
     } else {
         decode::decode(file, kind)
     };
-    let (picture, changes) = picture.map_err(unreadable)?;
+    let (picture, mut changes) = picture.map_err(unreadable)?;
+    if kind == PictureKind::Jpeg && stripped(file).is_some_and(|jpeg| jpeg.end.is_none()) {
+        changes.push(CUT_OFF);
+    }
     let was = (picture.width, picture.height);
     let has_transparency = matches!(picture.pixels, Pixels::Rgba(_));
     let is_flattened = has_transparency && wanted == Some(Format::Jpeg);
@@ -180,34 +177,45 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
         Metadata::Keep => tells.exif.as_deref().map(upright),
         Metadata::Remove => None,
     };
+    let is_short = kept
+        .as_ref()
+        .is_none_or(|block| block.len() + EXIF.len() <= LONGEST_SEGMENT);
+    let is_photo = matches!(kind, PictureKind::Jpeg | PictureKind::Heif);
     let formats = match wanted {
-        Some(Format::Jpeg) => &[Format::Jpeg][..],
-        Some(Format::Png) => &[Format::Png],
+        Some(Format::Png) => &[Format::Png][..],
         None if has_transparency => &[Format::Png],
-        None if matches!(kind, PictureKind::Jpeg | PictureKind::Heif) => &[Format::Jpeg],
-        None => &[Format::Png, Format::Jpeg],
+        Some(Format::Jpeg) if is_short => &[Format::Jpeg],
+        None if is_photo && is_short => &[Format::Jpeg],
+        None if is_photo => &[],
+        None if is_short => &[Format::Png, Format::Jpeg],
+        None => &[Format::Png],
+        Some(Format::Jpeg) => &[],
     };
+    if formats.is_empty() {
+        let reason = "a JPEG file cannot keep that much metadata. Leave out --keep-metadata";
+        return Err(unreadable(reason.to_owned()));
+    }
     let best = search::best(&picture, formats, kept.as_deref(), job).ok_or_else(|| {
         Problem::Impossible {
             path: job.path.to_owned(),
             reason: Obstacle::NoRoom,
         }
     })?;
-    let removed = match job.metadata {
-        Metadata::Keep => Traces::default(),
-        Metadata::Remove => tells.traces,
-    };
     let mut fitted = described(best, kind, was, &changes);
-    fitted.removed = removed;
-    let pages = if kind == PictureKind::Tiff {
-        pages(file)
-    } else {
-        1
-    };
-    match pages {
-        0 | 1 => {}
-        2 => fitted.left_out.push("the second page".to_owned()),
-        _ => fitted.left_out.push(format!("{} more pages", pages - 1)),
+    match job.metadata {
+        Metadata::Remove => {
+            fitted.removed = tells.traces;
+            fitted.removed.extend(tells.outside);
+        }
+        // Only an EXIF block has the same place in every format.
+        Metadata::Keep if !tells.outside.is_empty() => {
+            let lost = format!("metadata outside of EXIF: {}", list(&tells.outside.names()));
+            fitted.left_out.push(lost);
+        }
+        Metadata::Keep => {}
+    }
+    if kind == PictureKind::Tiff {
+        fitted.left_out.extend(lost_pages(file));
     }
     if is_flattened {
         fitted.left_out.push("transparency".to_owned());
@@ -215,11 +223,64 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
     Ok(fitted)
 }
 
+/// The format that the user asked for by the ending of the output.
+fn wanted(job: &Job, kind: PictureKind) -> Result<Option<Format>> {
+    Ok(match job.destination.extension().as_deref() {
+        None => None,
+        Some("jpg" | "jpeg") => Some(Format::Jpeg),
+        Some("png") => Some(Format::Png),
+        Some(_) => {
+            let is_photo = matches!(kind, PictureKind::Jpeg | PictureKind::Heif);
+            return Err(Problem::Extension {
+                path: job.path.to_owned(),
+                is: if is_photo { "jpg" } else { "png" },
+            });
+        }
+    })
+}
+
+/// Names the pages of a scan after the first one.
+fn lost_pages(file: &[u8]) -> Option<String> {
+    match pages(file) {
+        0 | 1 => None,
+        2 => Some("the second page".to_owned()),
+        many => Some(format!("{} more pages", many - 1)),
+    }
+}
+
+/// Stands in the output for a JPEG file without an end.
+const CUT_OFF: &str = "cut off in the original";
+
+/// The name of an image format when the file moves in a way that is not read.
+fn animation(file: &[u8], kind: PictureKind) -> Option<&'static str> {
+    let input = std::io::Cursor::new(file);
+    match kind {
+        PictureKind::Png => {
+            let decoder = image::codecs::png::PngDecoder::new(input).ok()?;
+            decoder.is_apng().ok()?.then_some("PNG")
+        }
+        PictureKind::Webp => {
+            let decoder = image::codecs::webp::WebPDecoder::new(input).ok()?;
+            decoder.has_animation().then_some("WebP")
+        }
+        _ => None,
+    }
+}
+
 /// The same pixels, when leaving out the metadata is enough.
 fn untouched(job: &Job, file: &[u8]) -> Option<Fitted> {
+    let jpeg = stripped(file)?;
+    let note = if jpeg.end.is_none() {
+        format!(", {CUT_OFF}")
+    } else {
+        String::new()
+    };
     let (bytes, removed) = match job.metadata {
         Metadata::Keep => (file.to_vec(), Traces::default()),
-        Metadata::Remove => stripped(file)?,
+        Metadata::Remove => {
+            let traces = jpeg.traces();
+            (jpeg.bytes, traces)
+        }
     };
     if !job.limit.admits(bytes.len() as u64) {
         return None;
@@ -232,7 +293,7 @@ fn untouched(job: &Job, file: &[u8]) -> Option<Fitted> {
         extension: "jpg",
         details: vec![Detail {
             name: "image",
-            is: format!("JPEG {width}x{height}, pixels unchanged"),
+            is: format!("JPEG {width}x{height}, pixels unchanged{note}"),
             was: None,
         }],
         removed,
@@ -242,45 +303,60 @@ fn untouched(job: &Job, file: &[u8]) -> Option<Fitted> {
 }
 
 struct Tells {
+    /// What the EXIF block tells, and the block.
     traces: Traces,
     exif: Option<Vec<u8>>,
+    /// What stands anywhere else.
+    outside: Traces,
 }
 
 /// What the file says beside its pixels.
 fn tells(file: &[u8], kind: PictureKind) -> Tells {
-    let mut traces = Traces::default();
-    let mut exif = None;
-    match kind {
+    let input = std::io::Cursor::new(file);
+    let mut outside = Traces::default();
+    let (exif, xmp) = match kind {
         PictureKind::Jpeg => {
-            if let Some((_, found)) = stripped(file) {
-                traces.extend(found);
+            if let Some(jpeg) = stripped(file) {
+                outside.extend(jpeg.outside);
             }
-            let decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(file));
-            exif = decoder
-                .ok()
-                .and_then(|mut decoder| decoder.exif_metadata().ok()?);
+            (blocks(image::codecs::jpeg::JpegDecoder::new(input)).0, None)
         }
         PictureKind::Png => {
-            traces.extend(png::traces(file));
-            let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(file));
-            exif = decoder
-                .ok()
-                .and_then(|mut decoder| decoder.exif_metadata().ok()?);
+            outside.extend(png::traces(file));
+            blocks(image::codecs::png::PngDecoder::new(input))
         }
-        PictureKind::Webp => {
-            let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(file));
-            exif = decoder
-                .ok()
-                .and_then(|mut decoder| decoder.exif_metadata().ok()?);
+        PictureKind::Webp => blocks(image::codecs::webp::WebPDecoder::new(input)),
+        PictureKind::Tiff => {
+            outside.extend(Traces::in_exif(file));
+            (None, blocks(image::codecs::tiff::TiffDecoder::new(input)).1)
         }
-        PictureKind::Tiff => traces.extend(Traces::in_exif(file)),
-        PictureKind::Heif => exif = heif::exif(file).map(<[u8]>::to_vec),
-        PictureKind::Gif | PictureKind::Bmp => {}
+        PictureKind::Heif => {
+            let told = boxes::told(file);
+            if told.is_unread {
+                outside.add(Trace::Other);
+            }
+            (told.exif, told.xmp)
+        }
+        PictureKind::Gif => blocks(image::codecs::gif::GifDecoder::new(input)),
+        PictureKind::Bmp => (None, None),
+    };
+    if let Some(packet) = xmp {
+        outside.extend(Traces::in_xmp(&packet));
     }
-    if let Some(block) = &exif {
-        traces.extend(Traces::in_exif(block));
+    Tells {
+        traces: exif.as_deref().map_or_default(Traces::in_exif),
+        exif,
+        outside,
     }
-    Tells { traces, exif }
+}
+
+/// The EXIF block and the XMP packet that a decoder finds.
+fn blocks(decoder: ImageResult<impl ImageDecoder>) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let Ok(mut decoder) = decoder else {
+        return (None, None);
+    };
+    let exif = decoder.exif_metadata().ok().flatten();
+    (exif, decoder.xmp_metadata().ok().flatten())
 }
 
 fn described(best: Encoded, kind: PictureKind, was: (u32, u32), changes: &Changes) -> Fitted {
@@ -297,20 +373,20 @@ fn described(best: Encoded, kind: PictureKind, was: (u32, u32), changes: &Change
         Format::Jpeg => "JPEG",
         Format::Png => "PNG",
     };
-    let is = format!("{format} {}x{}", best.size.0, best.size.1);
+    let size = format!("{format} {}x{}", best.size.0, best.size.1);
     let was = format!("{name} {}x{}", was.0, was.1);
-    let detail = if best.is_exact {
-        Detail {
-            name: "image",
-            is: if changes.is_empty() {
-                format!("{is}, pixels unchanged")
-            } else {
-                format!("{is}, {}", changes.join(", "))
-            },
-            was: (name != format).then_some(was),
-        }
+    let is = if best.is_exact && changes.is_empty() {
+        format!("{size}, pixels unchanged")
     } else {
-        Detail::new("image", is, was)
+        std::iter::once(size.as_str())
+            .chain(changes.iter().copied())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let detail = Detail {
+        name: "image",
+        is,
+        was: (size != was).then_some(was),
     };
     Fitted {
         content: Content::Bytes(best.bytes),

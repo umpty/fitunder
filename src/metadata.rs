@@ -105,6 +105,71 @@ impl Traces {
         self.add(kind.map_or(Trace::Other, |&(trace, _)| trace));
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Looks for the usual names in an XMP packet, which is XML.
+    pub(crate) fn in_xmp(packet: &[u8]) -> Self {
+        const NAMES: [(Trace, &[&str]); 5] = [
+            (
+                Trace::Location,
+                &[
+                    "GPSLatitude",
+                    "GPSLongitude",
+                    "Iptc4xmpCore:Location",
+                    "photoshop:City",
+                    "photoshop:Country",
+                ],
+            ),
+            (
+                Trace::Date,
+                &[
+                    "CreateDate",
+                    "ModifyDate",
+                    "DateCreated",
+                    "DateTimeOriginal",
+                    "MetadataDate",
+                ],
+            ),
+            (
+                Trace::Device,
+                &[
+                    "tiff:Make",
+                    "tiff:Model",
+                    "CreatorTool",
+                    "pdf:Producer",
+                    "SerialNumber",
+                ],
+            ),
+            (
+                Trace::Author,
+                &["dc:creator", "dc:rights", "photoshop:Credit", "tiff:Artist"],
+            ),
+            (
+                Trace::Text,
+                &[
+                    "dc:title",
+                    "dc:description",
+                    "dc:subject",
+                    "photoshop:Headline",
+                    "pdf:Keywords",
+                ],
+            ),
+        ];
+        let packet = String::from_utf8_lossy(packet);
+        let mut traces = Self::default();
+        for (trace, names) in NAMES {
+            if names.iter().any(|name| packet.contains(name)) {
+                traces.add(trace);
+            }
+        }
+        if traces.is_empty() {
+            traces.add(Trace::Other);
+        }
+        traces
+    }
+
     /// Reads the tags of an EXIF block, which has the structure of a TIFF file.
     pub(crate) fn in_exif(block: &[u8]) -> Self {
         let mut traces = Self::default();
@@ -326,6 +391,13 @@ mod tests {
             let _ = Traces::in_exif(&damaged);
             let _ = upright(&damaged);
         }
+    }
+
+    #[test]
+    fn names_what_an_xmp_packet_tells() {
+        let packet = b"<rdf:Description xmp:CreatorTool='x'><dc:creator>me</dc:creator>";
+        assert_eq!(Traces::in_xmp(packet).names(), ["device", "author"]);
+        assert_eq!(Traces::in_xmp(b"<x/>").names(), ["other metadata"]);
     }
 
     #[test]

@@ -20,6 +20,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 signal-hook = "0.4.6"
 thiserror = "2.0.21"
+zune-jpeg = "0.5.17"
 
 [[bench]]
 name = "budgets"
