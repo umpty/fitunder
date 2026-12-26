@@ -1,0 +1,23 @@
+name: proof
+on:
+  push:
+    branches: [review-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [origins]
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg exiftool poppler-utils qpdf imagemagick img2pdf mupdf-tools python3-pikepdf python3-reportlab python3-pil python3-fitz libheif-examples libheif-plugin-libde265 libheif-plugin-x265 libheif-plugin-aomenc libopenjp2-tools mkvtoolnix > /dev/null
+      - run: cargo build --release --locked
+      - run: bash "proof/$PART"
+        env:
+          PART: ${{ matrix.part }}

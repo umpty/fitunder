@@ -1,0 +1,72 @@
+export PATH=$PWD/target/release:$PATH; mkdir /tmp/a; cd /tmp/a
+convert -size 900x600 plasma:red-blue -quality 92 t.jpg
+exiftool -q -overwrite_original -Make=SecretCam -Artist=SecretMe -GPSLatitude=52.37 -GPSLatitudeRef=N -GPSLongitude=4.9 -GPSLongitudeRef=E -XMP-photoshop:City=SecretTown -IPTC:City=SecretTown -Comment=SecretNote t.jpg
+convert t.jpg t.jp2; exiftool -q -overwrite_original -tagsfromfile t.jpg -all:all t.jp2; exiftool t.jp2 | grep -ci secret
+cat > make.py <<'P'
+import pikepdf,zlib,base64,io
+from pikepdf import Name,Dictionary,Array,Stream
+from reportlab.pdfgen import canvas
+from reportlab.lib.utils import ImageReader
+j=open('t.jpg','rb').read(); p=open('t.jp2','rb').read()
+def rl(b): return b''.join(bytes([len(b[i:i+128])-1])+b[i:i+128] for i in range(0,len(b),128))+b'\x80'
+a85=lambda b: base64.a85encode(b)+b'~>'
+D=Name.DCTDecode
+ways={'dct':(D,j),'arr':(Array([D]),j),'fl':(Array([Name.FlateDecode,D]),zlib.compress(j)),'a85':(Array([Name.ASCII85Decode,D]),a85(j)),'hex':(Array([Name.ASCIIHexDecode,D]),j.hex().encode()+b'>'),'rl':(Array([Name.RunLengthDecode,D]),rl(j)),'three':(Array([Name.ASCII85Decode,Name.FlateDecode,D]),a85(zlib.compress(j))),'flfl':(Array([Name.FlateDecode,Name.FlateDecode,D]),zlib.compress(zlib.compress(j))),'jpx':(Name.JPXDecode,p),'fljpx':(Array([Name.FlateDecode,Name.JPXDecode]),zlib.compress(p))}
+def image(d,f,b,**k):
+    s=Stream(d,b); s.stream_dict=Dictionary(Type=Name.XObject,Subtype=Name.Image,Width=900,Height=600,ColorSpace=Name.DeviceRGB,BitsPerComponent=8,**k); s.write(b,filter=f); return s
+def page(d,res,content):
+    d.add_blank_page(page_size=(600,400)); q=d.pages[-1]; q.obj.Resources=res; q.obj.Contents=Stream(d,content); return q
+for n,(f,b) in ways.items():
+    d=pikepdf.new(); page(d,Dictionary(XObject=Dictionary(I=d.make_indirect(image(d,f,b)))),b'q 600 0 0 400 0 0 cm /I Do Q'); d.save(f'w-{n}.pdf',compress_streams=False,stream_decode_level=pikepdf.StreamDecodeLevel.none)
+d=pikepdf.new(); im=lambda: d.make_indirect(image(d,D,j))
+inl=b'q 600 0 0 400 0 0 cm BI /W 900 /H 600 /CS /RGB /BPC 8 /F /DCT ID '+j+b' EI Q'
+form=Stream(d,inl); form.stream_dict=Dictionary(Type=Name.XObject,Subtype=Name.Form,BBox=Array([0,0,600,400]))
+pat=Stream(d,b'600 0 0 400 0 0 cm /I Do'); pat.stream_dict=Dictionary(Type=Name.Pattern,PatternType=1,PaintType=1,TilingType=1,BBox=Array([0,0,600,400]),XStep=600,YStep=400,Resources=Dictionary(XObject=Dictionary(I=im())))
+alt=image(d,D,j,Alternates=Array([Dictionary(Image=im())])); mask=image(d,D,j,SMask=im())
+page(d,Dictionary(),inl)
+q=page(d,Dictionary(XObject=Dictionary(F=d.make_indirect(form),A=d.make_indirect(alt),M=d.make_indirect(mask)),Pattern=Dictionary(P=d.make_indirect(pat))),b'/F Do /A Do /M Do /Pattern cs /P scn 0 0 600 400 re f')
+q.obj.Thumb=im()
+ap=Stream(d,b'/I Do'); ap.stream_dict=Dictionary(Type=Name.XObject,Subtype=Name.Form,BBox=Array([0,0,9,9]),Resources=Dictionary(XObject=Dictionary(I=im())))
+q.obj.Annots=Array([d.make_indirect(Dictionary(Type=Name.Annot,Subtype=Name.Stamp,Rect=Array([0,0,99,99]),AP=Dictionary(N=d.make_indirect(ap))))])
+d.save('w-places.pdf',compress_streams=False)
+d.save('w-objects.pdf',object_stream_mode=pikepdf.ObjectStreamMode.generate,recompress_flate=True)
+c=canvas.Canvas('w-reportlab.pdf'); c.setAuthor('SecretMe'); c.drawImage('t.jpg',0,0,500,300); c.showPage(); c.drawInlineImage('t.jpg',0,0,500,300); c.save()
+from PIL import Image
+c=canvas.Canvas('scan.pdf')
+for i in range(3): Image.open('t.jpg').resize((1700,1100)).rotate(i).save(f's{i}.png'); c.drawImage(f's{i}.png',0,0,500,300); c.showPage()
+c.save()
+P
+python3 make.py; img2pdf t.jpg -o w-img2pdf.pdf; convert t.jpg w-magick.pdf; img2pdf t.jp2 -o w-img2jp2.pdf
+cat > look.py <<'P'
+import sys,pikepdf,fitz
+f=sys.argv[1]; found=set()
+def look(b,w):
+    for s in (b'Secret',b'GPSLat',b'Exif\0\0'):
+        if s in b: found.add(w+':'+s.decode(errors='replace')[:8])
+look(open(f,'rb').read(),'file')
+d=pikepdf.open(f)
+for o in d.objects:
+    if isinstance(o,pikepdf.Stream):
+        look(o.read_raw_bytes(),'raw')
+        try: look(o.read_bytes(pikepdf.StreamDecodeLevel.generalized),'unpacked')
+        except Exception as e: pass
+m=fitz.open(f); n=0
+for x in range(1,m.xref_length()):
+    try:
+        i=m.extract_image(x)
+        if i: n+=1; look(i['image'],'mupdf')
+    except Exception: pass
+px=[m[i].get_pixmap(dpi=40).samples for i in range(len(m))]
+print('  pages',len(m),'images',n,'FOUND' if found else 'clean',*sorted(found)); open(sys.argv[2],'wb').write(b''.join(px))
+P
+for f in w-*.pdf; do for l in 90MB 60KB; do echo "== $f $l"; fitunder $l $f -o r.pdf --overwrite | sed 1d; python3 look.py $f a.raw | cut -c1-90; python3 look.py r.pdf b.raw; [ $l = 90MB ] && { cmp a.raw b.raw >/dev/null && echo "  same pages" || python3 -c "a=open('a.raw','rb').read();b=open('b.raw','rb').read();print('  pages differ by',sum(abs(x-y) for x,y in zip(a,b))/len(a),len(a),len(b))"; }; rm -rf x; mkdir x; pdfimages -all r.pdf x/i; exiftool -r x 2>/dev/null | grep -i secret; exiftool r.pdf | grep -iE "secret|creator|producer|date  "| grep -v File; done; done
+ls -l scan.pdf; for l in 3MB 500KB; do fitunder $l scan.pdf -o r.pdf --overwrite; qpdf --check r.pdf | tail -1; done
+echo "== group 4"; for i in 1 2 3; do convert -size 2480x3508 xc:white -pointsize 40 -fill black -annotate +100+200 "$(for k in $(seq 60); do echo "Line $k of page $i with words that fill the page"; done)" -attenuate 0.4 +noise Impulse -threshold 50% -compress Group4 g$i.tif; done; img2pdf g?.tif -o g4.pdf; ls -l g4.pdf; fitunder 100KB g4.pdf; echo "exit $?"
+echo "== signed"; python3 - <<'P'
+import pikepdf
+from pikepdf import *
+d=pikepdf.new(); d.add_blank_page(); d.Root.AcroForm=Dictionary(Fields=Array([Dictionary(FT=Name.Sig,T=String('s'),V=Dictionary(Type=Name.Sig,Filter=Name('/Adobe.PPKLite'),Contents=String(b'\0'*900),ByteRange=Array([0,1,2,3])))])); d.save('sig.pdf')
+P
+fitunder 1MB sig.pdf; cmp sig.pdf sig-under-1MB.pdf && echo identical
+echo "== heif"; heif-enc t.jpg -o l.heic 2>&1 | tail -1; heif-enc -A t.jpg -o l.avif 2>&1 | tail -1; for h in l.heic l.avif; do [ -f $h ] || continue; exiftool -Artist $h; for o in "" --keep-metadata; do echo "-- $h $o"; fitunder 40KB $h $o -o r.jpg --overwrite; exiftool r.jpg | grep -iE "secret|gps pos"; done; done
+exit 0
