@@ -5,6 +5,7 @@
     reason = "the pictures are made of small numbers"
 )]
 
+mod covers;
 mod documents;
 mod files;
 mod images;

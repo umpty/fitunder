@@ -12,7 +12,7 @@ const TONE: &str = "sine=frequency=330:sample_rate=44100:duration=3";
 
 /// Runs ffmpeg in the directory of the test.
 #[track_caller]
-fn ffmpeg(place: &Place, arguments: &str) {
+pub(crate) fn ffmpeg(place: &Place, arguments: &str) {
     let output = Command::new("ffmpeg")
         .current_dir(place)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
@@ -23,7 +23,7 @@ fn ffmpeg(place: &Place, arguments: &str) {
     assert!(output.status.success(), "{arguments}: {messages}");
 }
 
-fn probe(place: &Place, name: &str) -> Value {
+pub(crate) fn probe(place: &Place, name: &str) -> Value {
     let output = Command::new("ffprobe")
         .current_dir(place)
         .args([
@@ -42,7 +42,7 @@ fn probe(place: &Place, name: &str) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-fn streams<'a>(answer: &'a Value, kind: &str) -> Vec<&'a Value> {
+pub(crate) fn streams<'a>(answer: &'a Value, kind: &str) -> Vec<&'a Value> {
     let streams = answer["streams"].as_array().unwrap();
     streams
         .iter()
@@ -301,7 +301,7 @@ fn a_copy_loses_no_chapters_fonts_and_languages_in_silence() {
         ";FFMETADATA1\nartist=SecretMe\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One; two\n\
          [CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=3000\ntitle=Three\n",
     );
-    place.write("some.ttf", "not really a font");
+    place.write("some.ttf", "OTTO and no letters");
     ffmpeg(
         &place,
         &format!(

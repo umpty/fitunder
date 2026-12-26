@@ -2,6 +2,7 @@
 
 mod codec;
 mod copy;
+mod cover;
 mod ffmpeg;
 mod film;
 mod hdr;

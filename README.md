@@ -54,7 +54,7 @@ fitunder 10MB --json clip.mov
 
 - Pieces of a video are encoded in several sizes and picture rates, and the version closest to the original is made. Photos and the images in a PDF are searched the same way.
 - `10MB` is ten million bytes, the smaller of the two meanings, and `10MiB` the larger. The result is always smaller than that.
-- Location, dates, device, author and descriptions are left out, also from the photos in a PDF. The output says what was there, and what could not be removed. `--keep-metadata` keeps them.
+- Location, dates, device, author and descriptions are left out, also from the photos in a PDF and the cover images of video and sound. The output says what was there, and what could not be removed. `--keep-metadata` keeps them.
 - Phone videos stay upright, and HDR becomes ordinary colours that every screen shows.
 - Video and sound that fit already are copied without loss, with chapters and languages, when they play everywhere. Otherwise they are encoded, unless `--output` names the kind of file they are.
 - Results are H.264 and AAC, which play nearly everywhere. `--for web` makes AV1 and Opus, which look better at small sizes. Chrome, Edge and Firefox play them, Safari only on devices with a decoder for AV1, from the iPhone 15 Pro and the M3 on.

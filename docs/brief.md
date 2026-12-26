@@ -35,7 +35,7 @@ Run on the same clips, photos and documents, at the same limits. The scores are 
 1. **It measures instead of guessing.** Pieces of the file are encoded in several sizes and paces, each is compared with the original, and the best one is taken. In the [comparison](../compare/README.md) every result scores higher than those of the other tools, by VMAF for video and SSIMULACRA2 for photos, also where theirs are over the limit.
 2. **The limit is a promise.** A result is under the limit, strictly and in the smaller of the two meanings of MB, or there is no result and a message says why.
 3. **One command for video, images, sound and PDF.** Images and PDFs need no other program, except HEIC outside macOS.
-4. **It tells nothing about you.** Location, dates, device and names are left out unless asked for, also from every photo inside a PDF. The output says what was there, and what could not be removed.
+4. **It tells nothing about you.** Location, dates, device and names are left out unless asked for, also from every photo inside a PDF and every cover of a song. The output says what was there, and what could not be removed.
 
 ## Stack
 
@@ -87,7 +87,7 @@ A video takes the time of ffmpeg: two passes, and before them samples that never
 | The original | Only read. Compared in size and time at the end, and a change ends the run |
 | The place of the result | Never replaced without `--overwrite`, and never when it is the original by any name. A new file gets its name in one step |
 
-Out of scope: a program that changes the original while keeping its size and time. What a camera hides in the coded pictures of a video or sound that is copied, or in the cover image of a sound file. What a PDF tells in its text, in the names of those who commented, and in attached files: the output says so when there are comments or attachments.
+Out of scope: a program that changes the original while keeping its size and time. What a camera hides in the coded pictures of a video that is copied. What a PDF tells in its text, in the names of those who commented, and in attached files: the output says so when there are comments or attachments.
 
 ## Files
 
@@ -104,6 +104,7 @@ Out of scope: a program that changes the original while keeping its size and tim
 - **What fits is only copied when it plays where it has to.** H.264 with AAC goes everywhere, AV1, VP9 and Opus to the web, and the rest is encoded like a file that is too large. Who names the ending that the original has gets a copy with everything in it, and a note that not every device plays it.
 - **`--for web` is not the default.** Its results look much better at small sizes, but take many times as long, and Safari plays AV1 only on devices with a decoder for it.
 - **Six channels stay when each gets the bits of stereo.** Below that they become stereo, which sounds better than six poor ones.
+- **Covers are cleaned, not encoded.** A JPEG or PNG inside a video or sound loses EXIF, XMP, IPTC and text, and keeps every pixel. Only fonts are copied without a look inside. Any other picture or attachment is left out and named, because nobody knows what it tells.
 - **An own JPEG encoder.** Coefficients are computed once and written in any quality, which makes the search fast. The good encoders in Rust are under licenses that a project under MIT cannot use, and the one that is not wrote broken files.
 - **HDR through a table.** ffmpeg has four filters for it, each only in some builds. The table is made here and works in all of them.
 - **PDFs without Ghostscript.** Changing only the images keeps everything else exactly, and a file from a stranger never reaches a PostScript interpreter.

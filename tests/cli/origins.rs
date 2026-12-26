@@ -28,7 +28,7 @@ pub(crate) fn block() -> Vec<u8> {
     block
 }
 
-fn telling() -> Vec<u8> {
+pub(crate) fn telling() -> Vec<u8> {
     let mut file = jpeg(&photo(200, 120), 90, Some(block()));
     let packet = b"http://ns.adobe.com/xap/1.0/\0<x photoshop:City='SecretPlace'/>";
     let length = u16::try_from(packet.len() + 2).unwrap().to_be_bytes();
