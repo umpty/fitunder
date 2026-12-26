@@ -101,6 +101,9 @@ Out of scope: a program that changes the original while keeping its size and tim
 - **10MB is ten million bytes.** Some services count 1,048,576 bytes as a megabyte and some do not say. Under the smaller one a file passes in both. `10MiB` means the larger one.
 - **Structural similarity decides, on samples.** For six combinations of clip and bit rate, each encoded in up to five resolutions, it picked the one that VMAF also liked best, and every ffmpeg has it, while many are built without VMAF. Motion is not in its number, so fewer pictures per second have to win by a margin.
 - **Fax and JPEG 2000 images in a PDF stay as they are.** A scan in black and white is hardly ever smaller as anything else, and there is no safe decoder for the other. When they stand in the way of the limit, the message says so.
+- **What fits is only copied when it plays where it has to.** H.264 with AAC goes everywhere, AV1, VP9 and Opus to the web, and the rest is encoded like a file that is too large. Who names the ending that the original has gets a copy with everything in it, and a note that not every device plays it.
+- **`--for web` is not the default.** Its results look much better at small sizes, but take many times as long, and Safari plays AV1 only on devices with a decoder for it.
+- **Six channels stay when each gets the bits of stereo.** Below that they become stereo, which sounds better than six poor ones.
 - **An own JPEG encoder.** Coefficients are computed once and written in any quality, which makes the search fast. The good encoders in Rust are under licenses that a project under MIT cannot use, and the one that is not wrote broken files.
 - **HDR through a table.** ffmpeg has four filters for it, each only in some builds. The table is made here and works in all of them.
 - **PDFs without Ghostscript.** Changing only the images keeps everything else exactly, and a file from a stranger never reaches a PostScript interpreter.

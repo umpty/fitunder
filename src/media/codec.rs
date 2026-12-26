@@ -154,7 +154,7 @@ impl Codec {
             Self::Svt => {
                 let preset = match rate {
                     Rate::Average(_) => "8",
-                    _ if work < 2e9 => "4",
+                    // Slower ones take twice the time for what nobody sees.
                     _ if work < 6e10 => "6",
                     _ => "8",
                 };

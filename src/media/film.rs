@@ -5,7 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::codec::{Codec, Encoders, Rate};
-use super::plan::{LEAST_SOUND, Shape, Sizes, Sound, overhead, slower};
+use super::levels::Levels;
+use super::plan::{LEAST_SOUND, Shape, Sizes, Sound, is_better_slower, overhead, slower};
 use super::probe::{Light, Video};
 use super::{Work, hdr, size_of, sound};
 use crate::bracket::{Bracket, climb};
@@ -39,12 +40,6 @@ const WORTH_OF_DOUBLE: f64 = 1.5;
 /// starts with a whole picture, which costs large sizes more than it does in the
 /// whole video.
 const WORTH_OF_SIZE: f64 = 0.1;
-/// What motion is worth in decibels, because the similarity of single pictures
-/// does not tell how they follow each other. Films have this many per second.
-const SMOOTH: f64 = 23.0;
-const WORTH_OF_PACE: f64 = 0.3;
-const WORTH_OF_SMOOTH: f64 = 1.0;
-
 const TABLE: &str = "colours.cube";
 const SAMPLE: &str = "sample.nut";
 const TRY: &str = "try.mp4";
@@ -293,12 +288,7 @@ impl Film<'_> {
         })?;
         while let Some(shape) = self.slower(best.1) {
             let score = score(shape)?;
-            let least_gain = if shape.rate < SMOOTH {
-                WORTH_OF_SMOOTH
-            } else {
-                WORTH_OF_PACE
-            };
-            if score < best.0 + least_gain {
+            if !is_better_slower(score - best.0, shape.rate) {
                 break;
             }
             best = (score, shape);
@@ -367,7 +357,8 @@ impl Film<'_> {
             String::new()
         };
         let filters = format!("{pace}scale={}:{}:flags=lanczos", shape.width, shape.height);
-        let pictures = sample.seconds() * shape.rate;
+        // The same effort as for the whole video, or the sizes are not alike.
+        let pictures = self.seconds * shape.rate;
         let mut options: Vec<String> = ["-map", "0:v", "-vf", &filters].map(str::to_owned).into();
         options.extend(
             self.encoders
@@ -446,7 +437,7 @@ impl Film<'_> {
         loop {
             let smallest = match self.encoders.video {
                 Codec::H264 => self.two_passes(shape, sample)?,
-                Codec::Svt | Codec::Aom => self.steps(shape, sample)?,
+                Codec::Svt | Codec::Aom => self.levels(shape, sample)?,
             };
             let Some(smallest) = smallest else {
                 return Ok(shape);
@@ -506,34 +497,20 @@ impl Film<'_> {
         (pictures / (self.limit() * AIM - self.rest).max(1.0)).ln()
     }
 
-    /// Steps of constant quality, which this codec does better than two passes.
-    fn steps(&self, shape: Shape, sample: &Sample) -> Result<Option<u64>> {
-        /// How much a level changes the size, as an exponent.
-        const PER_LEVEL: f64 = 0.055;
-        const COARSEST: f64 = 63.0;
-        const FINEST: f64 = 20.0;
-        const MIDDLE: u32 = 40;
+    /// Levels of constant quality, which this codec does better than two passes.
+    fn levels(&self, shape: Shape, sample: &Sample) -> Result<Option<u64>> {
         // The samples tell about where to start, which saves whole passes.
-        let spent = self.try_sample(shape, sample, Rate::Constant(MIDDLE))?;
+        let spent = self.try_sample(shape, sample, Rate::Constant(Levels::MIDDLE))?;
         let excess = spent.map_or(0.0, |spent| (spent.max(1.0) / self.bits()).ln());
-        let level = f64::from(MIDDLE) + excess / PER_LEVEL;
-        let mut level = level.round().clamp(FINEST, COARSEST);
+        let mut levels = Levels::new(excess);
         let mut tries = Tries::default();
-        let mut bracket = Bracket::default();
-        for attempt in 0..MOST_TRIES {
-            let Some(size) = self.pass(shape, Rate::Constant(level as u32), "encoding")? else {
+        while let Some(level) = levels.level() {
+            let Some(size) = self.pass(shape, Rate::Constant(level), "encoding")? else {
                 break;
             };
+            self.record(&mut tries, size)?;
             let is_fitting = self.work.job.limit.admits(size);
-            if self.is_settled(&mut tries, size, attempt)? {
-                break;
-            }
-            let next = bracket.next(-level, self.excess(size), is_fitting, PER_LEVEL);
-            let next = (-next).round().clamp(FINEST, COARSEST);
-            if (next - level).abs() < 0.5 || bracket.width().is_some_and(|width| width < 1.5) {
-                break;
-            }
-            level = next;
+            levels.tried(self.excess(size), is_fitting);
         }
         Ok(tries.failed())
     }
@@ -561,24 +538,29 @@ impl Film<'_> {
         Ok(false)
     }
 
-    /// Keeps a result that is the best so far, and tells whether to stop.
-    fn is_settled(&self, tries: &mut Tries, size: u64, attempt: usize) -> Result<bool> {
+    /// Keeps a result that is the best so far.
+    fn record(&self, tries: &mut Tries, size: u64) -> Result<()> {
         if !self.work.job.limit.admits(size) {
             tries.smallest = tries.smallest.min(size);
-            return Ok(false);
+        } else if tries.best.is_none_or(|best| size > best) {
+            self.keep()?;
+            tries.best = Some(size);
         }
-        let share = size as f64 / self.limit();
+        Ok(())
+    }
+
+    /// Records a result of two passes, and tells whether to stop.
+    fn is_settled(&self, tries: &mut Tries, size: u64, attempt: usize) -> Result<bool> {
         // A still picture has no use for more bits.
         let has_grown = tries
             .best
             .is_none_or(|best| size as f64 > best as f64 * 1.02);
-        if tries.best.is_none_or(|best| size > best) {
-            self.keep()?;
-            tries.best = Some(size);
-        }
-        Ok(share >= ENOUGH
-            || (attempt >= 2 && share >= NEARLY_ENOUGH)
-            || (!has_grown && tries.smallest == u64::MAX))
+        self.record(tries, size)?;
+        let share = size as f64 / self.limit();
+        Ok(self.work.job.limit.admits(size)
+            && (share >= ENOUGH
+                || (attempt >= 2 && share >= NEARLY_ENOUGH)
+                || (!has_grown && tries.smallest == u64::MAX)))
     }
 
     fn keep(&self) -> Result<()> {
@@ -612,6 +594,9 @@ impl Film<'_> {
                 add(&["-map", "1:a", "-c:a", "copy"]);
             }
             add(self.work.metadata_options());
+            if let Some(language) = self.work.media.language() {
+                add(&["-metadata:s:a:0", &format!("language={language}")]);
+            }
             add(&["-movflags", self.work.movflags(), NEXT]);
         }
         let options: Vec<&str> = options.iter().map(String::as_str).collect();

@@ -1,13 +1,16 @@
 //! Which codecs, sizes and bit rates are worth trying.
 
-use super::probe::{Audio, Video};
+use super::probe::{Audio, Light, Video};
 
 /// Where the result has to play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Target {
-    /// H.264 and AAC in MP4, on everything of the last fifteen years
+    /// H.264 and AAC in MP4, which nearly every device plays
     Anywhere,
-    /// AV1 and Opus in MP4, in current browsers, with more quality
+    /// AV1 and Opus in MP4, much better at small sizes. Takes 2 to 5 times as
+    /// long as the clip plays, or minutes on a busy machine.
+    /// Chrome, Edge and Firefox play it, but Safari only on devices with a
+    /// decoder for AV1, from the iPhone 15 Pro and the M3 on
     Web,
 }
 
@@ -91,6 +94,32 @@ pub(super) fn capped_rate(rate: f64) -> f64 {
     rate
 }
 
+/// Whether every screen can show a video as it is.
+pub(super) fn is_shown_everywhere(video: &Video) -> bool {
+    video.light == Light::Standard
+        && video.has_usual_pixels
+        && !video.is_interlaced
+        && f64::from(video.size.0.max(video.size.1)) <= LONGEST_SIDE
+        && video.rate <= FASTEST * 1.01
+}
+
+/// What motion is worth in decibels, because the similarity of single pictures
+/// does not tell how they follow each other. Films have this many per second.
+const SMOOTH: f64 = 23.0;
+const WORTH_OF_PACE: f64 = 0.3;
+const WORTH_OF_SMOOTH: f64 = 1.0;
+
+/// Whether a version with fewer pictures per second is worth it, when it is
+/// this many decibels closer to the original.
+pub(super) fn is_better_slower(gain: f64, rate: f64) -> bool {
+    let least = if rate < SMOOTH {
+        WORTH_OF_SMOOTH
+    } else {
+        WORTH_OF_PACE
+    };
+    gain >= least
+}
+
 /// Half the pictures per second, as long as that is still a film.
 pub(super) fn slower(shape: Shape) -> Option<Shape> {
     let rate = shape.rate / 2.0;
@@ -123,12 +152,17 @@ impl Sound {
             (Target::Anywhere, 20_000..) => (56_000, 24_000),
             (Target::Anywhere, _) => (56_000, 16_000),
         };
+        // Six channels only with as many bits for each as stereo gets.
+        let around_from = match target {
+            Target::Anywhere => 384_000,
+            Target::Web => 240_000,
+        };
         Self {
             bit_rate,
-            channels: if bit_rate < stereo_from {
-                1
-            } else {
-                channels.min(2)
+            channels: match channels {
+                _ if bit_rate < stereo_from => 1,
+                6.. if bit_rate >= around_from => 6,
+                _ => channels.min(2),
             },
             sample_rate,
         }
@@ -140,7 +174,12 @@ impl Sound {
             Target::Anywhere => 128_000,
             Target::Web => 80_000,
         };
-        let best = best * u64::from(audio.channels.min(2));
+        let channels = if audio.channels < 6 {
+            audio.channels.min(2)
+        } else {
+            6
+        };
+        let best = best * u64::from(channels);
         audio
             .bit_rate
             .map_or(best, |bits| best.min(bits.max(LEAST_SOUND)))
@@ -169,7 +208,6 @@ pub(super) fn overhead(seconds: f64, rate: f64, has_sound: bool) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::probe::Light;
     use super::*;
 
     fn video(width: u32, height: u32, rate: f64) -> Video {
@@ -181,6 +219,7 @@ mod tests {
             light: Light::Standard,
             is_interlaced: false,
             is_rgb: false,
+            has_usual_pixels: true,
             has_colour_space: true,
             needs_dolby: false,
         }
@@ -241,6 +280,30 @@ mod tests {
         };
         assert!((slower(shape).unwrap().rate - 5.0).abs() < 1e-9);
         assert_eq!(slower(slower(shape).unwrap()), None);
+    }
+
+    #[test]
+    fn half_the_pace_has_to_be_worth_it() {
+        assert!(!is_better_slower(0.0, 30.0) && !is_better_slower(0.2, 30.0));
+        assert!(is_better_slower(0.4, 30.0));
+        assert!(!is_better_slower(0.4, 15.0) && !is_better_slower(0.9, 12.0));
+        assert!(is_better_slower(1.1, 12.0));
+    }
+
+    #[test]
+    fn six_channels_stay_when_there_are_bits_for_them() {
+        let around = Audio {
+            channels: 6,
+            bit_rate: None,
+            ..stereo()
+        };
+        assert_eq!(Sound::best(&around, Target::Anywhere), 768_000);
+        let channels = |bits| Sound::new(bits, 6, Target::Anywhere).channels;
+        assert_eq!([40_000, 200_000, 768_000].map(channels), [1, 2, 6]);
+        assert_eq!(
+            Sound::beside_video(1e8, &around, Target::Anywhere).channels,
+            2
+        );
     }
 
     #[test]

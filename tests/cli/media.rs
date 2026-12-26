@@ -30,6 +30,7 @@ fn probe(place: &Place, name: &str) -> Value {
             "-v",
             "error",
             "-show_streams",
+            "-show_chapters",
             "-show_format",
             "-of",
             "json",
@@ -81,6 +82,8 @@ fn a_video_fits_and_plays_everywhere() {
         result.len()
     );
     assert!(run.out.contains("  video     H.264 "), "{}", run.out);
+    // There are bits for all pictures, so motion stays as it was.
+    assert!(run.out.contains(", 30 fps"), "{}", run.out);
 
     let answer = probe(&place, "clip-under-100KB.mp4");
     let (video, audio) = (streams(&answer, "video"), streams(&answer, "audio"));
@@ -101,6 +104,17 @@ fn a_video_fits_and_plays_everywhere() {
         .unwrap();
     assert!(index < 100);
     assert_eq!(place.names(), ["clip-under-100KB.mp4", "clip.mkv"]);
+}
+
+#[test]
+fn half_the_pictures_are_not_given_up_for_a_little() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i mandelbrot=size=320x180:rate=30,trim=duration=3 -c:v libx264 -qp 4 -preset ultrafast -pix_fmt yuv420p zoom.mkv",
+    );
+    let run = place.run(&["60KB", "zoom.mkv"]).succeeded();
+    assert!(run.out.contains(", 30 fps\n"), "{}", run.out);
 }
 
 #[test]
@@ -274,9 +288,117 @@ fn a_video_that_fits_already_is_not_encoded_again() {
         );
         place.read("pictures")
     };
-    assert_eq!(pictures("a.mov"), pictures("a-under-9MB.mov"));
-    let bytes = place.read("a-under-9MB.mov");
+    assert_eq!(pictures("a.mov"), pictures("a-under-9MB.mp4"));
+    let bytes = place.read("a-under-9MB.mp4");
     assert!(!bytes.windows(7).any(|window| window == b"52.3676"));
+}
+
+#[test]
+fn a_copy_loses_no_chapters_fonts_and_languages_in_silence() {
+    let place = Place::new();
+    place.write(
+        "chapters.txt",
+        ";FFMETADATA1\nartist=SecretMe\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One; two\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=3000\ntitle=Three\n",
+    );
+    place.write("some.ttf", "not really a font");
+    ffmpeg(
+        &place,
+        &format!(
+            "-f lavfi -i {MOVING} -f lavfi -i {TONE} -f lavfi -i {TONE} -f ffmetadata -i chapters.txt \
+             -map 0 -map 1 -map 2 -map_metadata 3 -map_chapters 3 -c:v libx264 -c:a aac \
+             -metadata:s:a:0 language=nld -metadata:s:a:1 language=fra \
+             -attach some.ttf -metadata:s:t mimetype=font/ttf a.mkv"
+        ),
+    );
+    for keeping in [false, true] {
+        for name in ["a.mp4", "b.mkv"] {
+            let mut arguments = vec!["9MB", "a.mkv", "--overwrite", "-o", name];
+            arguments.extend(keeping.then_some("--keep-metadata"));
+            let run = place.run(&arguments).succeeded();
+            let answer = probe(&place, name);
+            let titles: Vec<&Value> = answer["chapters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|chapter| &chapter["tags"]["title"])
+                .collect();
+            assert_eq!(titles, ["One; two", "Three"], "{name} {keeping}");
+            let languages: Vec<&Value> = streams(&answer, "audio")
+                .iter()
+                .map(|stream| &stream["tags"]["language"])
+                .collect();
+            assert_eq!(languages, ["nld", "fra"], "{name} {keeping}");
+            let is_left_out = run.out.contains("left out  an attached file");
+            assert_eq!(is_left_out, name == "a.mp4", "{}", run.out);
+            let fonts = streams(&answer, "attachment");
+            assert_eq!(fonts.len(), usize::from(name == "b.mkv"));
+            assert!(
+                fonts
+                    .iter()
+                    .all(|font| font["tags"]["filename"] == "some.ttf")
+            );
+            let bytes = place.read(name);
+            let tells = bytes.windows(8).any(|window| window == b"SecretMe");
+            assert_eq!(tells, keeping, "{name}");
+        }
+    }
+    // What is encoded again has one track of each kind, and says so.
+    let run = place.run(&["60KB", "a.mkv"]).succeeded();
+    assert!(
+        run.out
+            .contains("left out  a second audio track, an attached file and chapters"),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn a_file_that_fits_still_plays_where_it_has_to() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=160x90:rate=10:duration=1 \
+         -vf scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le,setparams=colorspace=bt2020nc:color_primaries=bt2020:color_trc=arib-std-b67 \
+         -c:v libx264 -preset ultrafast bright.mov",
+    );
+    for (target, codec) in [("anywhere", "h264"), ("web", "av1")] {
+        place
+            .run(&["--for", target, "40MB", "bright.mov", "--overwrite"])
+            .succeeded();
+        let answer = probe(&place, "bright-under-40MB.mp4");
+        let video = streams(&answer, "video")[0];
+        assert_eq!(video["codec_name"], codec);
+        assert_eq!(video["pix_fmt"], "yuv420p");
+        assert_eq!(video["color_transfer"], "bt709");
+    }
+    let run = place
+        .run(&["40MB", "bright.mov", "-o", "same.mov"])
+        .succeeded();
+    assert!(
+        run.out
+            .contains("H.264 HDR 160x90, unchanged, which not every device plays"),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn six_channels_stay_when_there_is_room() {
+    let place = Place::new();
+    ffmpeg(
+        &place,
+        "-f lavfi -i anoisesrc=color=pink:duration=5:sample_rate=48000 -af aformat=channel_layouts=5.1(side) around.wav",
+    );
+    for (target, name) in [
+        ("anywhere", "around-under-2MB.m4a"),
+        ("web", "around-under-2MB.ogg"),
+    ] {
+        place
+            .run(&["--for", target, "2MB", "around.wav"])
+            .succeeded();
+        assert_eq!(probe(&place, name)["streams"][0]["channels"], 6, "{name}");
+    }
 }
 
 #[test]
@@ -318,6 +440,17 @@ fn the_web_gets_newer_codecs() {
     assert_eq!(streams(&answer, "audio")[0]["codec_name"], "opus");
     assert!(place.read("a-under-70KB.mp4").len() < 70_000);
 
+    // A first level that is far off is no reason to stop.
+    for limit in [20_u32, 24] {
+        let output = format!("{limit}.mp4");
+        let limit_text = format!("{limit}KB");
+        let run = place.run(&["--for", "web", &limit_text, "a.mov", "-o", &output]);
+        let run = run.succeeded();
+        assert!(run.out.contains(", 30 fps"), "{}", run.out);
+        let share = place.read(&output).len() as f64 / f64::from(limit * 1000);
+        assert!(share > 0.85, "{limit} {share}");
+    }
+
     // Its encoder takes no side under 64 pixels and no more than 100 Mbit/s.
     ffmpeg(
         &place,
@@ -335,6 +468,18 @@ fn the_web_gets_newer_codecs() {
                 "--overwrite",
             ])
             .succeeded();
+    }
+
+    // This encoder makes less of its bits than it was asked to.
+    ffmpeg(
+        &place,
+        "-f lavfi -i aevalsrc=exprs='0.4*sin(2*PI*t*(200+90*t))|0.3*sin(900*t)':duration=12:sample_rate=48000 sweep.wav",
+    );
+    for limit in ["60KB", "150KB"] {
+        let run = place.run(&["--for", "web", "--json", limit, "sweep.wav"]);
+        let result: Value = serde_json::from_str(&run.succeeded().out).unwrap();
+        let share = result["size"].as_f64().unwrap() / result["limit"].as_f64().unwrap();
+        assert!((0.93..1.0).contains(&share), "{result}");
     }
 
     ffmpeg(&place, "-i a.mov -vn sound.wav");

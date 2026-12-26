@@ -1,9 +1,11 @@
 //! Video and sound, with ffmpeg as the encoder.
 
 mod codec;
+mod copy;
 mod ffmpeg;
 mod film;
 mod hdr;
+mod levels;
 mod plan;
 mod probe;
 mod sound;
@@ -11,7 +13,7 @@ mod sound;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::fitted::{Content, Detail, Fitted, Job};
+use crate::fitted::{Fitted, Job};
 use crate::metadata::{Metadata, Traces};
 use crate::problem::{Problem, Result};
 use codec::Encoders;
@@ -77,7 +79,7 @@ pub(crate) fn fit(
         sound::fit(&work, &encoders)?
     };
     fitted.removed = work.removed();
-    fitted.left_out.clone_from(&work.media.others);
+    fitted.left_out = work.media.left_out(&work.media.main_tracks(), false);
     Ok(fitted)
 }
 
@@ -159,72 +161,6 @@ impl Work<'_> {
                 reason: "it has no duration".to_owned(),
             })
         }
-    }
-
-    /// The same streams without what they tell, for a file that fits already.
-    fn copied(&self, format: &str) -> Result<Option<Fitted>> {
-        let wanted = self.job.destination.extension();
-        let original = self.job.path.extension().unwrap_or_default();
-        let original = original.to_string_lossy().to_lowercase();
-        let ending = wanted.as_ref().unwrap_or(&original);
-        let (ending, muxer) = match (format, ending.as_str()) {
-            ("mov", "mov") => ("mov", "mov"),
-            ("mov", "m4a") => ("m4a", "ipod"),
-            ("mov", _) => ("mp4", "mp4"),
-            ("matroska", "webm") => ("webm", "webm"),
-            ("matroska", _) => ("mkv", "matroska"),
-            ("mp3", _) => ("mp3", "mp3"),
-            ("wav", _) => ("wav", "wav"),
-            ("flac", _) => ("flac", "flac"),
-            ("ogg", "opus") => ("opus", "opus"),
-            ("ogg", _) => ("ogg", "ogg"),
-            // The others are old, and their muxers are not to be relied on.
-            _ => return Ok(None),
-        };
-        if wanted.is_some_and(|wanted| wanted != ending) {
-            return Ok(None);
-        }
-        self.job.destination.check(ending)?;
-        let mut options = vec!["-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy"];
-        options.extend(self.metadata_options());
-        if matches!(muxer, "mov" | "mp4" | "ipod") {
-            options.extend(["-movflags", self.movflags()]);
-        }
-        options.extend(["-f", muxer, "copy"]);
-        let inputs = [self.input.arguments()];
-        // Some streams cannot be copied. They are encoded like in a large file.
-        if self.ffmpeg.encode(&inputs, &options, |_| {}).is_err() {
-            return Ok(None);
-        }
-        let path = self.job.workspace.path("copy");
-        if !self.job.limit.admits(size_of(&path)?) {
-            return Ok(None);
-        }
-        let video = self.media.video.as_ref().map(|video| {
-            let (width, height) = video.size;
-            (
-                "video",
-                format!("{} {width}x{height}, unchanged", video.codec),
-            )
-        });
-        let audio = self
-            .media
-            .audio
-            .as_ref()
-            .map(|audio| ("audio", format!("{}, unchanged", audio.codec)));
-        let detail = |(name, is)| Detail {
-            name,
-            is,
-            was: None,
-        };
-        Ok(Some(Fitted {
-            content: Content::File(path),
-            extension: ending,
-            details: video.into_iter().chain(audio).map(detail).collect(),
-            removed: self.removed(),
-            left_out: Vec::new(),
-            similarity: None,
-        }))
     }
 
     fn movflags(&self) -> &'static str {
