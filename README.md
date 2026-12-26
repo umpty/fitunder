@@ -4,8 +4,6 @@
 
 Makes a video, image, audio file or PDF fit under a size limit, with the best quality that fits.
 
-Not released yet.
-
 ## Install and update
 
 Linux and macOS:
