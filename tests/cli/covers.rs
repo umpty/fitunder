@@ -126,9 +126,7 @@ fn with_covers() -> Vec<(&'static str, String, bool)> {
         ),
         (
             "a.ogg",
-            format!(
-                "{TONE} -f ffmetadata -i tag.txt -map 0 -map_metadata:s:0 1:s:0 -c:a libopus"
-            ),
+            format!("{TONE} -f ffmetadata -i tag.txt -map 0 -map_metadata:s:0 1:s:0 -c:a libopus"),
             true,
         ),
         (
