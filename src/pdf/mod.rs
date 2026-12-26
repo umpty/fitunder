@@ -1,7 +1,9 @@
 //! Documents: text and drawings stay as they are, and images get smaller.
 
+mod coding;
 mod image;
 mod placement;
+mod told;
 
 use std::collections::HashMap;
 
@@ -11,11 +13,14 @@ use crate::bracket::{Bracket, climb};
 use crate::fitted::{Content, Detail, Fitted, Job};
 use crate::jpeg::{COARSEST, FINEST};
 use crate::limit::Limit;
-use crate::metadata::{Metadata, Trace, Traces};
+use crate::metadata::{Metadata, Traces};
 use crate::picture::similarity::Reference;
 use crate::picture::{Picture, Scaling, finest, plain_jpeg};
 use crate::problem::{Obstacle, Problem, Result};
+use crate::text::list;
+use coding::visit;
 use image::Slot;
+use told::Told;
 
 /// Pixels per inch that images are reduced to, from sharper than any printer
 /// shows to barely readable.
@@ -45,6 +50,8 @@ const ENOUGH: f64 = 0.96;
 const MOST_TRIES: usize = 8;
 /// After so many tries any result that fits is taken.
 const ENOUGH_TRIES: usize = 3;
+/// Smaller images never stand in the way.
+const WORTH_NAMING: usize = 1000;
 /// An image that no page shows is taken for one of this many inches.
 const USUAL_WIDTH: f64 = 8.0;
 
@@ -74,24 +81,37 @@ pub(crate) fn fit(job: &Job, file: &[u8]) -> Result<Fitted> {
         return untouched(job, file, pages, guard);
     }
 
-    let mut removed = Traces::default();
-    if job.metadata == Metadata::Remove {
-        remove_metadata(&mut document, &mut removed);
-    }
+    let told = match job.metadata {
+        Metadata::Keep => Told::default(),
+        Metadata::Remove => told::remove(&mut document),
+    };
+    coding::drop_text_filters(&mut document);
     document.prune_objects();
     document.compress();
     let exact = written(&document, job)?;
-    let fitted = |bytes, is: String, similarity| Fitted {
-        content: Content::Bytes(bytes),
-        extension: "pdf",
-        details: vec![Detail {
+    let mut left_out = Vec::new();
+    if told.was_for_archives {
+        left_out.push("the marker of PDF/A".to_owned());
+    }
+    let kept = kept(&told).map(|is| Detail {
+        name: "kept",
+        is,
+        was: None,
+    });
+    let fitted = |bytes, is: String, similarity| {
+        let document = Detail {
             name: "document",
             is: format!("{}, {is}", count(pages, "page")),
             was: None,
-        }],
-        removed,
-        left_out: Vec::new(),
-        similarity,
+        };
+        Fitted {
+            content: Content::Bytes(bytes),
+            extension: "pdf",
+            details: std::iter::once(document).chain(kept).collect(),
+            removed: told.removed,
+            left_out,
+            similarity,
+        }
     };
     if job.limit.admits(exact.len() as u64) {
         return Ok(fitted(exact, "content unchanged".to_owned(), None));
@@ -113,17 +133,48 @@ fn guard(document: &Document) -> Option<&'static str> {
     if document.is_encrypted() || document.was_encrypted() {
         return Some("protected");
     }
-    let is_signature = |object: &Object| {
-        let dict = object
-            .as_dict()
-            .or_else(|_| object.as_stream().map(|stream| &stream.dict));
-        dict.is_ok_and(|dict| dict.has(b"ByteRange") && dict.has(b"Contents"))
+    let mut is_signed = false;
+    for object in document.objects.values() {
+        visit(object, &mut |dict| {
+            is_signed |= is_signature(document, dict);
+        });
+    }
+    is_signed.then_some("signed")
+}
+
+/// Whether this is a signature, or a field that has one.
+fn is_signature(document: &Document, dict: &Dictionary) -> bool {
+    let is_name = |key, name: &[u8]| {
+        let value = dict.get_deref(key, document).and_then(Object::as_name);
+        value.is_ok_and(|value| value == name)
     };
-    document
-        .objects
-        .values()
-        .any(is_signature)
-        .then_some("signed")
+    let has_value = dict
+        .get_deref(b"V", document)
+        .is_ok_and(|value| !value.is_null());
+    dict.has(b"ByteRange") && dict.has(b"Contents")
+        || is_name(b"Type", b"Sig")
+        || is_name(b"Type", b"DocTimeStamp")
+        || is_name(b"FT", b"Sig") && has_value
+}
+
+/// What still tells something about the origin of the document.
+fn kept(told: &Told) -> Option<String> {
+    let mut parts = Vec::new();
+    match told.unread_images {
+        0 => {}
+        1 => parts.push("the metadata of 1 image that cannot be read".to_owned()),
+        many => parts.push(format!("the metadata of {many} images that cannot be read")),
+    }
+    if told.attachments > 0 {
+        parts.push(format!(
+            "the metadata of {}",
+            count(told.attachments, "attachment")
+        ));
+    }
+    if told.has_names_in_comments {
+        parts.push("the names in the comments".to_owned());
+    }
+    (!parts.is_empty()).then(|| list(&parts))
 }
 
 /// The same bytes, for a document that must not be changed.
@@ -154,41 +205,6 @@ fn untouched(job: &Job, file: &[u8], pages: usize, guard: &str) -> Result<Fitted
 fn count(number: usize, noun: &str) -> String {
     let ending = if number == 1 { "" } else { "s" };
     format!("{number} {noun}{ending}")
-}
-
-/// Removes who made the document, when and with what, also from its images.
-fn remove_metadata(document: &mut Document, removed: &mut Traces) {
-    if let Some(Object::Reference(id)) = document.trailer.remove(b"Info")
-        && let Ok(information) = document.get_dictionary(id)
-    {
-        for (name, value) in information {
-            let is_empty = value.as_str().is_ok_and(<[u8]>::is_empty);
-            if !is_empty && name != b"Trapped" {
-                removed.add_named(&String::from_utf8_lossy(name));
-            }
-        }
-    }
-    document.trailer.remove(b"ID");
-    let clean = |dict: &mut Dictionary| {
-        let metadata = dict.remove(b"Metadata").is_some();
-        let private = dict.remove(b"PieceInfo").is_some();
-        dict.remove(b"LastModified");
-        metadata || private
-    };
-    let mut has_more = false;
-    for object in document.objects.values_mut() {
-        match object {
-            Object::Dictionary(dict) => has_more |= clean(dict),
-            Object::Stream(stream) => {
-                has_more |= clean(&mut stream.dict);
-                removed.extend(image::strip(stream));
-            }
-            _ => {}
-        }
-    }
-    if has_more {
-        removed.add(Trace::Other);
-    }
 }
 
 /// The document as a file, with everything packed that can be.
@@ -227,6 +243,8 @@ struct Images<'a> {
     slots: Vec<Slot>,
     /// Bytes of all that is no image, or one that has to stay.
     rest: f64,
+    /// Images that are in a format that is not decoded here, and their bytes.
+    stuck: (usize, f64),
     /// Decoded images that stand for all, with where they are in `slots`.
     samples: Vec<(usize, Picture)>,
     densest: f64,
@@ -236,11 +254,16 @@ impl<'a> Images<'a> {
     fn new(document: &Document, size: usize, job: &'a Job) -> Self {
         let shown = placement::sizes(document);
         let mut slots = Vec::new();
+        let mut stuck = (0, 0.0);
         for (&id, object) in &document.objects {
             let Ok(stream) = object.as_stream() else {
                 continue;
             };
             let Some((width, height)) = image::candidate(document, stream) else {
+                if stream.content.len() >= WORTH_NAMING && image::is_stuck(document, stream) {
+                    stuck.0 += 1;
+                    stuck.1 += stream.content.len() as f64;
+                }
                 continue;
             };
             let (wide, high) = shown.get(&id).copied().unwrap_or((USUAL_WIDTH, 0.0));
@@ -279,6 +302,7 @@ impl<'a> Images<'a> {
             rest: size.saturating_sub(images) as f64,
             densest: slots.iter().map(|slot| slot.density).fold(0.0, f64::max),
             slots,
+            stuck,
             samples,
         }
     }
@@ -286,7 +310,14 @@ impl<'a> Images<'a> {
     fn impossible(&self, smallest: f64) -> Problem {
         Problem::Impossible {
             path: self.job.path.to_owned(),
-            reason: Obstacle::Floor(smallest as u64),
+            reason: if self.stuck.0 > 0 && smallest - self.stuck.1 < self.job.limit.bytes() as f64 {
+                Obstacle::Stuck {
+                    smallest: smallest as u64,
+                    images: count(self.stuck.0, "image"),
+                }
+            } else {
+                Obstacle::Floor(smallest as u64)
+            },
         }
     }
 

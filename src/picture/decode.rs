@@ -4,12 +4,18 @@ use std::io::Cursor;
 
 use image::codecs::{bmp, gif, jpeg, png, tiff, webp};
 use image::metadata::Orientation;
-use image::{ColorType, DynamicImage, ImageDecoder, ImageError, Limits};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageError, Limits, RgbImage};
 
-use super::colour::Profile;
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
+
+use super::colour::{Profile, seen};
 use super::{Changes, Picture, Pixels};
 use crate::jpeg::LARGEST_SIDE;
 use crate::kind::PictureKind;
+use crate::metadata::orientation;
 
 /// More than the largest camera sensors have, and little enough for the memory.
 const MOST_PIXELS: u64 = 300_000_000;
@@ -20,24 +26,21 @@ const MOST_MEMORY: u64 = MOST_PIXELS * 8;
 ///
 /// # Errors
 ///
-/// Says why when the file is damaged, animated, or larger than any real picture.
+/// Says why when the file is damaged or larger than any real picture.
 pub(super) fn decode(bytes: &[u8], kind: PictureKind) -> Result<(Picture, Changes), String> {
     let input = Cursor::new(bytes);
     let explain = |error: ImageError| error.to_string();
     match kind {
-        PictureKind::Jpeg => read(jpeg::JpegDecoder::new(input).map_err(explain)?),
+        PictureKind::Jpeg => match printed(bytes) {
+            Some(ink) => ink,
+            None => read(jpeg::JpegDecoder::new(input).map_err(explain)?),
+        },
         PictureKind::Png => {
             let decoder = png::PngDecoder::with_limits(input, limits()).map_err(explain)?;
-            if decoder.is_apng().map_err(explain)? {
-                return Err("it is animated".to_owned());
-            }
             read(decoder)
         }
         PictureKind::Webp => {
             let decoder = webp::WebPDecoder::new(input).map_err(explain)?;
-            if decoder.has_animation() {
-                return Err("it is animated".to_owned());
-            }
             read(decoder)
         }
         PictureKind::Gif => read(gif::GifDecoder::new(input).map_err(explain)?),
@@ -45,6 +48,65 @@ pub(super) fn decode(bytes: &[u8], kind: PictureKind) -> Result<(Picture, Change
         PictureKind::Bmp => read(bmp::BmpDecoder::new(input).map_err(explain)?),
         PictureKind::Heif => Err("another program has to decode it first".to_owned()),
     }
+}
+
+/// Decodes a JPEG file in the four inks of a printer, or returns none when it
+/// is an ordinary one.
+fn printed(bytes: &[u8]) -> Option<Result<(Picture, Changes), String>> {
+    let options = DecoderOptions::default()
+        .set_max_width(LARGEST_SIDE as usize)
+        .set_max_height(LARGEST_SIDE as usize)
+        .set_strict_mode(false)
+        .jpeg_set_out_colorspace(ColorSpace::CMYK);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    decoder.decode_headers().ok()?;
+    let has_inks = matches!(
+        decoder.input_colorspace(),
+        Some(ColorSpace::CMYK | ColorSpace::YCCK)
+    );
+    let (width, height) = decoder.dimensions().filter(|_| has_inks)?;
+    if (width * height) as u64 > MOST_PIXELS / 2 {
+        return Some(Err(format!("{width}x{height} pixels are too many")));
+    }
+    let profile = decoder.icc_profile();
+    let orientation = decoder
+        .exif()
+        .and_then(|block| Orientation::from_exif(orientation(block)?))
+        .unwrap_or(Orientation::NoTransforms);
+    Some(match decoder.decode() {
+        Err(error) => Err(error.to_string()),
+        Ok(mut inks) => {
+            // Adobe stores how much paper is left and not how much ink there is.
+            if is_by_adobe(bytes) {
+                for value in &mut inks {
+                    *value = !*value;
+                }
+            }
+            let (pixels, change) = seen(&inks, profile.as_deref());
+            let size = (width as u32, height as u32);
+            let image = RgbImage::from_raw(size.0, size.1, pixels);
+            image
+                .ok_or_else(|| "its pixels are missing".to_owned())
+                .map(|image| {
+                    let mut image = DynamicImage::from(image);
+                    image.apply_orientation(orientation);
+                    let picture = Picture {
+                        width: image.width(),
+                        height: image.height(),
+                        pixels: Pixels::Rgb(image.into_rgb8().into_raw()),
+                        profile: None,
+                    };
+                    (picture, vec![change])
+                })
+        }
+    })
+}
+
+fn is_by_adobe(bytes: &[u8]) -> bool {
+    let pixels = bytes.windows(2).position(|pair| pair == [0xff, 0xda]);
+    let head = &bytes[..pixels.unwrap_or(bytes.len())];
+    head.windows(9)
+        .any(|part| part.starts_with(&[0xff, 0xee]) && part.ends_with(b"Adobe"))
 }
 
 /// Decodes a JPEG file as it is stored, as documents show it.

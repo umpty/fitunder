@@ -51,6 +51,8 @@ pub(crate) enum Problem {
 pub(crate) enum Obstacle {
     #[error("the smallest version that is still of use takes {}", size(*.0))]
     Floor(u64),
+    #[error("the smallest version takes {}, because it has {images} in a format that fitunder cannot make smaller", size(*.smallest))]
+    Stuck { smallest: u64, images: String },
     #[error("the limit leaves no room for a version that is still of use")]
     NoRoom,
 }

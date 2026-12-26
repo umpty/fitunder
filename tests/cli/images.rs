@@ -331,3 +331,152 @@ fn says_when_an_exact_copy_has_fewer_bits() {
         run.out
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_photo_of_an_iphone_keeps_its_metadata_when_asked() {
+    let place = Place::new();
+    place.write(
+        "a.jpg",
+        jpeg(&photo(640, 400), 95, Some(crate::origins::block())),
+    );
+    let made = std::process::Command::new("sips")
+        .current_dir(&place)
+        .args(["-s", "format", "heic", "a.jpg", "--out", "a.heic"])
+        .output();
+    assert!(made.unwrap().status.success());
+    place
+        .run(&["30KB", "--keep-metadata", "a.heic", "-o", "b.jpg"])
+        .succeeded();
+    let result = place.read("b.jpg");
+    assert!(result.len() < 30_000);
+    assert!(contains(&result, b"SecretMe") && contains(&result, b"SecretCam"));
+}
+
+/// A PNG file with one more chunk after its header.
+fn with_chunk(file: &[u8], name: [u8; 4], content: &[u8]) -> Vec<u8> {
+    let mut checked = name.to_vec();
+    checked.extend(content);
+    let mut check = u32::MAX;
+    for &byte in &checked {
+        check ^= u32::from(byte);
+        for _ in 0..8 {
+            check = check >> 1 ^ (0xedb8_8320 & (check & 1).wrapping_neg());
+        }
+    }
+    let length = u32::try_from(content.len()).unwrap().to_be_bytes();
+    let chunk = [&length[..], &checked, &(!check).to_be_bytes()].concat();
+    [&file[..33], &chunk, &file[33..]].concat()
+}
+
+#[test]
+fn more_metadata_than_a_jpeg_can_keep_is_no_crash() {
+    let place = Place::new();
+    let mut block = exif();
+    block.resize(100_000, 7);
+    let file = encoded(photo(90, 60), ImageFormat::Png);
+    place.write("a.png", with_chunk(&file, *b"eXIf", &block));
+    place.write("b.png", &file);
+    let arguments = ["900KB", "--keep-metadata", "a.png", "-o", "a.jpg"];
+    place
+        .run(&arguments)
+        .failed_with("a JPEG file cannot keep that much metadata");
+    let run = place.run(&["900KB", "--keep-metadata", "--json", "a.png", "b.png"]);
+    let run = run.succeeded();
+    assert_eq!(run.out.lines().count(), 2);
+    assert!(place.read("a-under-900KB.png").len() > 100_000);
+}
+
+#[test]
+fn names_metadata_outside_of_exif() {
+    let place = Place::new();
+    let file = encoded(photo(90, 60), ImageFormat::WebP);
+    let packet = b"<x dc:creator='SecretMe' photoshop:City='SecretPlace'/>";
+    let chunk = |name: &[u8], content: &[u8]| {
+        let length = u32::try_from(content.len()).unwrap().to_le_bytes();
+        let padding = &[0][..content.len() % 2];
+        [name, &length, content, padding].concat()
+    };
+    let content = [
+        &b"WEBP"[..],
+        &chunk(b"VP8X", &[4, 0, 0, 0, 89, 0, 0, 59, 0, 0]),
+        &file[12..],
+        &chunk(b"XMP ", packet),
+    ];
+    place.write("a.webp", chunk(b"RIFF", &content.concat()));
+    let run = place.run(&["90KB", "a.webp"]).succeeded();
+    assert!(
+        run.out.contains("removed   location and author"),
+        "{}",
+        run.out
+    );
+    let run = place
+        .run(&["90KB", "--keep-metadata", "a.webp", "-o", "b.png"])
+        .succeeded();
+    let lost = "left out  metadata outside of EXIF: location and author";
+    assert!(run.out.contains(lost), "{}", run.out);
+}
+
+#[test]
+fn moving_images_are_called_what_they_are() {
+    let place = Place::new();
+    let file = encoded(photo(90, 60), ImageFormat::Png);
+    let moving = with_chunk(&file, *b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0]);
+    place.write("a.png", moving);
+    place
+        .run(&["9KB", "a.png"])
+        .failed_with("a.png is an animated PNG image, which fitunder does not take");
+}
+
+#[test]
+fn says_when_the_end_of_a_photo_is_missing() {
+    let place = Place::new();
+    let whole = jpeg(&photo(300, 300), 95, None);
+    place.write("a.jpg", &whole[..whole.len() / 4]);
+    let run = place.run(&["9KB", "a.jpg"]).succeeded();
+    assert!(run.out.contains(", cut off in the original"), "{}", run.out);
+    let run = place.run(&["9MB", "a.jpg"]).succeeded();
+    let note = "pixels unchanged, cut off in the original";
+    assert!(run.out.contains(note), "{}", run.out);
+}
+
+#[test]
+fn the_colours_of_a_printer_are_converted_and_named() {
+    let place = Place::new();
+    // Made by hand: 16 by 16 pixels of one red, in four inks and without a profile.
+    place.write("ink.jpg", include_bytes!("ink.jpg"));
+    let run = place.run(&["9KB", "ink.jpg", "-o", "ink.png"]).succeeded();
+    let note = "converted from the colours of an unknown printer";
+    assert!(run.out.contains(note), "{}", run.out);
+    let pixel = decoded(&place.read("ink.png")).to_rgb8()[(8, 8)].0;
+    let expected = [235_u8, 50, 69];
+    assert!(
+        pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) < 6),
+        "{pixel:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_profile_of_a_printer_decides_about_its_colours() {
+    let place = Place::new();
+    let red = RgbImage::from_pixel(64, 64, Rgb([230, 60, 60]));
+    place.write("a.png", encoded(red, ImageFormat::Png));
+    let profile = "/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc";
+    let made = std::process::Command::new("sips")
+        .current_dir(&place)
+        .args([
+            "-s", "format", "jpeg", "-m", profile, "a.png", "--out", "a.jpg",
+        ])
+        .output();
+    assert!(made.unwrap().status.success());
+    let run = place.run(&["9KB", "a.jpg"]).succeeded();
+    let note = "converted from the colours of a printer";
+    assert!(run.out.contains(note), "{}", run.out);
+    let pixel = decoded(&place.read("a-under-9KB.jpg")).to_rgb8()[(30, 30)].0;
+    let expected = [230_u8, 60, 60];
+    assert!(
+        pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) < 20),
+        "{pixel:?}"
+    );
+}

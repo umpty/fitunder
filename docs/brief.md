@@ -35,7 +35,7 @@ Run on the same clips, photos and documents, at the same limits. The scores are 
 1. **It measures instead of guessing.** Pieces of the file are encoded in several sizes and paces, each is compared with the original, and the best one is taken. In the [comparison](../compare/README.md) every result scores higher than those of the other tools, by VMAF for video and SSIMULACRA2 for photos, also where theirs are over the limit.
 2. **The limit is a promise.** A result is under the limit, strictly and in the smaller of the two meanings of MB, or there is no result and a message says why.
 3. **One command for video, images, sound and PDF.** Images and PDFs need no other program, except HEIC outside macOS.
-4. **It tells nothing about you.** Location, dates, device and names are left out unless asked for, and the output says what was there.
+4. **It tells nothing about you.** Location, dates, device and names are left out unless asked for, also from every photo inside a PDF. The output says what was there, and what could not be removed.
 
 ## Stack
 
@@ -87,7 +87,7 @@ A video takes the time of ffmpeg: two passes, and before them samples that never
 | The original | Only read. Compared in size and time at the end, and a change ends the run |
 | The place of the result | Never replaced without `--overwrite`, and never when it is the original by any name. A new file gets its name in one step |
 
-Out of scope: a program that changes the original while keeping its size and time. What a camera hides in the coded pictures of a video or sound that is copied, and what the pages, comments and attachments of a PDF say.
+Out of scope: a program that changes the original while keeping its size and time. What a camera hides in the coded pictures of a video or sound that is copied, or in the cover image of a sound file. What a PDF tells in its text, in the names of those who commented, and in attached files: the output says so when there are comments or attachments.
 
 ## Files
 
@@ -100,6 +100,7 @@ Out of scope: a program that changes the original while keeping its size and tim
 
 - **10MB is ten million bytes.** Some services count 1,048,576 bytes as a megabyte and some do not say. Under the smaller one a file passes in both. `10MiB` means the larger one.
 - **Structural similarity decides, on samples.** For six combinations of clip and bit rate, each encoded in up to five resolutions, it picked the one that VMAF also liked best, and every ffmpeg has it, while many are built without VMAF. Motion is not in its number, so fewer pictures per second have to win by a margin.
+- **Fax and JPEG 2000 images in a PDF stay as they are.** A scan in black and white is hardly ever smaller as anything else, and there is no safe decoder for the other. When they stand in the way of the limit, the message says so.
 - **An own JPEG encoder.** Coefficients are computed once and written in any quality, which makes the search fast. The good encoders in Rust are under licenses that a project under MIT cannot use, and the one that is not wrote broken files.
 - **HDR through a table.** ffmpeg has four filters for it, each only in some builds. The table is made here and works in all of them.
 - **PDFs without Ghostscript.** Changing only the images keeps everything else exactly, and a file from a stranger never reaches a PostScript interpreter.

@@ -57,6 +57,35 @@ fn convert(bytes: &[u8], pixels: &mut Pixels) -> Option<()> {
     is_changed.then_some(())
 }
 
+/// The colours on a screen for the four inks of every pixel, and what to say
+/// about it.
+pub(super) fn seen(inks: &[u8], profile: Option<&[u8]>) -> (Vec<u8>, &'static str) {
+    if let Some(pixels) = profile.and_then(|profile| through_profile(inks, profile)) {
+        return (pixels, "converted from the colours of a printer");
+    }
+    let mixed = |ink: &[u8; 4]| {
+        let paper = 255 - u32::from(ink[3]);
+        [ink[0], ink[1], ink[2]].map(|value| ((255 - u32::from(value)) * paper / 255) as u8)
+    };
+    let pixels = inks.as_chunks::<4>().0.iter().flat_map(mixed).collect();
+    (pixels, "converted from the colours of an unknown printer")
+}
+
+fn through_profile(inks: &[u8], profile: &[u8]) -> Option<Vec<u8>> {
+    let profile = ColorProfile::new_from_slice(profile).ok()?;
+    if profile.color_space != DataColorSpace::Cmyk {
+        return None;
+    }
+    let screen = ColorProfile::new_srgb();
+    let options = TransformOptions::default();
+    let transform = profile
+        .create_transform_8bit(Layout::Rgba, &screen, Layout::Rgb, options)
+        .ok()?;
+    let mut pixels = vec![0; inks.len() / 4 * 3];
+    transform.transform(inks, &mut pixels).ok()?;
+    Some(pixels)
+}
+
 fn name(description: Option<&ProfileText>) -> &str {
     match description {
         Some(ProfileText::PlainString(text)) => text,
@@ -83,6 +112,16 @@ mod tests {
         assert_eq!(Profile::settle(&plain, &mut pixels), (None, false));
         assert_eq!(Profile::settle(b"no profile", &mut pixels), (None, false));
         assert_eq!(pixels, Pixels::Rgb(vec![200, 100, 50]));
+    }
+
+    #[test]
+    fn inks_without_a_profile_are_mixed() {
+        let inks = [0, 0, 0, 0, 0, 255, 255, 0, 9, 9, 9, 255];
+        let (pixels, note) = seen(&inks, None);
+        assert_eq!(pixels, [255, 255, 255, 255, 0, 0, 0, 0, 0]);
+        assert!(note.contains("unknown"));
+        let screen = encoded(&ColorProfile::new_srgb());
+        assert_eq!(seen(&inks, Some(&screen)).0, pixels);
     }
 
     #[test]
