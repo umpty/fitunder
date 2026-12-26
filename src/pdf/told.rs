@@ -138,7 +138,7 @@ fn cleaned(document: &Document, stream: &Stream) -> Cleaned {
                 }
             }
         }
-        Coding::Plain if !is_image && may_draw(&stream.dict) => page(stream, &chain),
+        Coding::Plain if !is_image && may_draw(&stream.dict) => page(document, stream, &chain),
         // Fax and JBIG2 have no place for metadata. Any other filter is unknown.
         Coding::Other if is_image && !is_fax(document, &stream.dict) => Cleaned::Unread,
         Coding::Plain | Coding::Other => Cleaned::Nothing,
@@ -171,23 +171,28 @@ fn may_draw(dict: &Dictionary) -> bool {
 }
 
 /// Cleans the images that stand in the middle of the drawing of a page.
-fn page(stream: &Stream, chain: &Chain) -> Cleaned {
+fn page(document: &Document, stream: &Stream, chain: &Chain) -> Cleaned {
     let Some(content) = chain.unpacked(stream, chain.outer(), MOST_CONTENT) else {
         return Cleaned::Nothing;
     };
     let (mut new, mut traces, mut unread) = (Vec::new(), Traces::default(), 0);
     let mut done = 0;
-    while let Some((entries, start)) = next_photo(&content, done) {
+    while let Some((entries, start)) = next_image(&content, done) {
         new.extend(&content[done..start]);
         done = start;
-        // A list of filters, or a length that would be wrong afterwards.
-        let is_plain = !entries.contains(&b'[') && find(entries, b"/L").is_none();
-        let photo = without_traces(&content[start..]).and_then(|photo| Some((photo.end?, photo)));
-        match photo {
-            Some((end, photo)) if photo.traces().is_empty() || is_plain => {
-                traces.extend(photo.traces());
+        if find(entries, b"/DCT").is_none() {
+            continue;
+        }
+        match photo(document, entries, &content[start..]) {
+            Some(photo) if photo.traces.is_empty() => {}
+            // A length that would be wrong afterwards.
+            Some(photo) if find(entries, b"/L").is_none() => {
+                new.truncate(new.len() - entries.len() - AFTER_ENTRIES);
+                new.extend(&photo.entries);
+                new.extend(b" ID ");
                 new.extend(&photo.bytes);
-                done = start + end;
+                traces.extend(photo.traces);
+                done = start + photo.end;
             }
             _ => unread += 1,
         }
@@ -203,8 +208,69 @@ fn page(stream: &Stream, chain: &Chain) -> Cleaned {
     Cleaned::Changed(Box::new(result), traces, unread)
 }
 
-/// The entries of the next JPEG image inside a page, and where its data starts.
-fn next_photo(content: &[u8], from: usize) -> Option<(&[u8], usize)> {
+/// A photo inside a page that tells nothing any more.
+struct Photo {
+    entries: Vec<u8>,
+    bytes: Vec<u8>,
+    traces: Traces,
+    /// Where the old data ends.
+    end: usize,
+}
+
+/// Reads the photo at the start of `data`, which may be written as text.
+fn photo(document: &Document, entries: &[u8], data: &[u8]) -> Option<Photo> {
+    let list = find(entries, b"[").zip(find(entries, b"]"));
+    let Some((open, close)) = list.filter(|(open, close)| open < close) else {
+        let photo = without_traces(data)?;
+        return Some(Photo {
+            entries: entries.to_vec(),
+            traces: photo.traces(),
+            end: photo.end?,
+            bytes: photo.bytes,
+        });
+    };
+    let names: Vec<Object> = entries[open + 1..close]
+        .split(|byte| *byte == b'/' || byte.is_ascii_whitespace())
+        .filter(|name| !name.is_empty())
+        .map(|name| Object::Name(name.to_vec()))
+        .collect();
+    // Only text has an end that can be found.
+    let end = match names.first()?.as_name().ok()? {
+        b"A85" | b"ASCII85Decode" => find(data, b"~>")? + 2,
+        b"AHx" | b"ASCIIHexDecode" => find(data, b">")? + 1,
+        _ => return None,
+    };
+    // Parameters would belong to filters that are gone afterwards.
+    if find(entries, b"/DP").is_some() || find(entries, b"/DecodeP").is_some() {
+        return None;
+    }
+    let mut dict = Dictionary::new();
+    dict.set("Filter", names);
+    let chain = Chain::of(document, &dict)?;
+    let packed = Stream::new(dict, data[..end].to_vec());
+    let photo = without_traces(&chain.unpacked(&packed, chain.outer(), MOST_CONTENT)?)?;
+    Some(Photo {
+        entries: [&entries[..open], b"/DCT", &entries[close + 1..]].concat(),
+        traces: photo.traces(),
+        bytes: photo.bytes,
+        end,
+    })
+}
+
+/// Whether a page or form holds an image between its drawing commands.
+pub(super) fn has_image_inside(document: &Document, stream: &Stream) -> bool {
+    let chain = Chain::of(document, &stream.dict);
+    let content = chain
+        .filter(|chain| chain.coding() == Coding::Plain && may_draw(&stream.dict))
+        .and_then(|chain| chain.unpacked(stream, chain.outer(), MOST_CONTENT));
+    content.is_some_and(|content| next_image(&content, 0).is_some())
+}
+
+/// What stands between the entries of an image inside a page and its data.
+const AFTER_ENTRIES: usize = b" ID ".len();
+
+/// The entries of the next image inside a page, and where its data starts.
+fn next_image(content: &[u8], from: usize) -> Option<(&[u8], usize)> {
     let is_space = |byte: Option<&u8>| byte.is_none_or(u8::is_ascii_whitespace);
     let mut position = from;
     loop {
@@ -217,17 +283,12 @@ fn next_photo(content: &[u8], from: usize) -> Option<(&[u8], usize)> {
         }
         let end = content.len().min(position + LONGEST_ENTRIES);
         let entries = &content[position..end];
-        let data = entries.windows(4).position(|part| {
+        let data = entries.windows(AFTER_ENTRIES).position(|part| {
             is_space(part.first()) && &part[1..3] == b"ID" && is_space(part.last())
         });
-        let Some(data) = data else {
-            continue;
-        };
-        let entries = &entries[..data];
-        if find(entries, b"/DCT").is_some() {
-            return Some((entries, position + data + 4));
+        if let Some(data) = data {
+            return Some((&entries[..data], position + data + AFTER_ENTRIES));
         }
-        position += data + 4;
     }
 }
 
@@ -312,17 +373,11 @@ mod tests {
     #[test]
     fn finds_photos_inside_a_page() {
         let content = b"BIG q BI /W 9 /F /DCT ID \xff\xd8 EI Q";
-        let (entries, start) = next_photo(content, 0).unwrap();
+        let (entries, start) = next_image(content, 0).unwrap();
         assert_eq!(entries, b" /W 9 /F /DCT");
         assert_eq!(&content[start..start + 2], b"\xff\xd8");
-        for other in [
-            &b"BI /W 9 ID abc EI"[..],
-            b"BI",
-            b"",
-            b"(BI /DCT)",
-            b"BI /DCT",
-        ] {
-            assert_eq!(next_photo(other, 0), None);
+        for other in [&b"BI"[..], b"", b"(BI /DCT)", b"BI /DCT"] {
+            assert_eq!(next_image(other, 0), None);
         }
     }
 

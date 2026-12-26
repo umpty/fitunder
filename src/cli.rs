@@ -26,7 +26,8 @@ const HELP: &str = "\
 the limit there is no result, and a message says why.
 
 Location, dates, device, author and descriptions are left out, and the output
-names what was there. Orientation and colours stay right.
+names what was there and, as kept, what still tells something. Orientation and
+colours stay right.
 
 A video or sound that fits already is copied and not encoded again. PDFs keep
 everything but the quality of their images, and signed or encrypted ones are not

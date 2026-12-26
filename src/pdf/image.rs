@@ -3,6 +3,7 @@
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use super::coding::{Chain, Coding};
+use super::told::has_image_inside;
 use crate::jpeg::{Coefficients, Colour};
 use crate::picture::{Picture, Pixels, Scaling, plain_jpeg};
 
@@ -85,7 +86,11 @@ pub(super) fn is_stuck(document: &Document, stream: &Stream) -> bool {
         stream.dict.get(b"Subtype").and_then(Object::as_name),
         Ok(b"Image")
     );
-    is_image && candidate(document, stream).is_none()
+    if is_image {
+        candidate(document, stream).is_none()
+    } else {
+        has_image_inside(document, stream)
+    }
 }
 
 fn space(document: &Document, dict: &Dictionary) -> Option<Space> {

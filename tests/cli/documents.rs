@@ -5,6 +5,7 @@ use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 
 use crate::Place;
 use crate::images::{exif, jpeg, photo};
+use crate::origins::hexadecimal;
 
 const TEXT: &[u8] = b"BT /F1 24 Tf 72 700 Td (All of this text has to stay) Tj ET q 360 0 0 240 72 300 cm /Photo Do Q";
 
@@ -227,7 +228,7 @@ fn a_signature_inside_its_field_is_seen() {
 }
 
 /// A document whose page shows one image with these entries and this content.
-fn scan(entries: &Dictionary, content: Vec<u8>) -> Vec<u8> {
+fn scan(entries: &Dictionary, content: &[u8]) -> Vec<u8> {
     let mut document = document(1);
     for object in document.objects.values_mut() {
         if let Ok(stream) = object.as_stream_mut()
@@ -235,7 +236,7 @@ fn scan(entries: &Dictionary, content: Vec<u8>) -> Vec<u8> {
         {
             stream.dict = entries.clone();
             stream.dict.set("Subtype", "Image");
-            stream.set_content(content.clone());
+            stream.set_content(content.to_vec());
         }
     }
     saved(&mut document)
@@ -245,12 +246,11 @@ fn scan(entries: &Dictionary, content: Vec<u8>) -> Vec<u8> {
 fn a_scan_behind_two_filters_is_made_smaller() {
     let place = Place::new();
     let pixels = photo(400, 300).into_raw();
-    let digits: String = pixels.iter().map(|byte| format!("{byte:02x}")).collect();
     let entries = dictionary! {
         "Width" => 400, "Height" => 300, "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
         "Filter" => vec![Object::Name(b"ASCIIHexDecode".to_vec())],
     };
-    place.write("a.pdf", scan(&entries, (digits + ">").into_bytes()));
+    place.write("a.pdf", scan(&entries, &hexadecimal(&pixels)));
     let run = place.run(&["20KB", "a.pdf"]).succeeded();
     assert!(run.out.contains("SSIM 0."), "{}", run.out);
     let result = Document::load_mem(&place.read("a-under-20KB.pdf")).unwrap();
@@ -276,7 +276,7 @@ fn says_which_images_stand_in_the_way() {
         "Width" => 1000, "Height" => 1000, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 1,
         "Filter" => "CCITTFaxDecode",
     };
-    place.write("a.pdf", scan(&entries, noise));
+    place.write("a.pdf", scan(&entries, &noise));
     let run = place
         .run(&["50KB", "a.pdf"])
         .failed_with("a.pdf cannot fit: ");

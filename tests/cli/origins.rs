@@ -56,9 +56,14 @@ fn deflate(content: &[u8]) -> Vec<u8> {
     packed
 }
 
-fn hexadecimal(content: &[u8]) -> Vec<u8> {
-    let digits: String = content.iter().map(|byte| format!("{byte:02X}")).collect();
-    (digits + ">").into_bytes()
+pub(crate) fn hexadecimal(content: &[u8]) -> Vec<u8> {
+    let digit = |value: u8| b"0123456789ABCDEF"[usize::from(value)];
+    let mut text: Vec<u8> = content
+        .iter()
+        .flat_map(|byte| [digit(byte >> 4), digit(byte & 15)])
+        .collect();
+    text.push(b'>');
+    text
 }
 
 fn base_85(content: &[u8]) -> Vec<u8> {
@@ -213,14 +218,22 @@ fn a_filter_may_be_a_reference() {
 fn a_photo_inside_a_page_tells_nothing() {
     let place = Place::new();
     let photo = telling();
-    let mut drawing = b"q 200 0 0 120 0 0 cm BI /W 200 /H 120 /CS /RGB /BPC 8 /F /DCT ID ".to_vec();
-    drawing.extend(&photo);
-    drawing.extend(b" EI Q BT (After it) Tj ET");
-    for packed in [false, true] {
+    let drawing = |filter: &[u8], photo: &[u8]| {
+        let start = b"q 200 0 0 120 0 0 cm BI /W 200 /H 120 /CS /RGB /BPC 8 /F ";
+        let end = b" EI Q BT (After it) Tj ET";
+        [&start[..], filter, b" ID ", photo, end].concat()
+    };
+    let ways = [
+        drawing(b"/DCT", &photo),
+        drawing(b"[/A85 /DCT]", &base_85(&photo)),
+        drawing(b"[ /AHx /DCT ]", &hexadecimal(&photo)),
+        drawing(b"[/A85/Fl/DCT]", &base_85(&deflate(&photo))),
+    ];
+    for (drawing, packed) in ways.iter().flat_map(|way| [(way, false), (way, true)]) {
         let mut document = document(1);
         let page = document.page_iter().next().unwrap();
         let content = if packed {
-            Stream::new(dictionary! { "Filter" => "FlateDecode" }, deflate(&drawing))
+            Stream::new(dictionary! { "Filter" => "FlateDecode" }, deflate(drawing))
         } else {
             Stream::new(dictionary! {}, drawing.clone())
         };
@@ -230,14 +243,18 @@ fn a_photo_inside_a_page_tells_nothing() {
             .unwrap()
             .set("Contents", content);
         place.write("a.pdf", saved(&mut document));
-        place
+        let run = place
             .run(&["9MB", "a.pdf", "-o", "b.pdf", "--overwrite"])
             .succeeded();
+        assert!(!run.out.contains("kept "), "{}", run.out);
         let all = everything(&place.read("b.pdf"));
         for secret in SECRETS {
             assert!(!contains(&all, secret), "{packed}");
         }
         assert!(contains(&all, b" EI Q BT (After it) Tj ET"));
+        let start = all.windows(8).position(|part| part == b"/DCT ID ");
+        let seen = image::load_from_memory(&all[start.unwrap() + 8..]).unwrap();
+        assert_eq!(seen, image::load_from_memory(&photo).unwrap());
     }
 }
 

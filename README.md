@@ -54,7 +54,7 @@ fitunder 10MB --json clip.mov
 
 - Pieces of a video are encoded in several sizes and picture rates, and the version closest to the original is made. Photos and the images in a PDF are searched the same way.
 - `10MB` is ten million bytes, the smaller of the two meanings, and `10MiB` the larger. The result is always smaller than that.
-- Location, dates, device, author and descriptions are left out, and the output says what was there. `--keep-metadata` keeps them.
+- Location, dates, device, author and descriptions are left out, also from the photos in a PDF. The output says what was there, and what could not be removed. `--keep-metadata` keeps them.
 - Phone videos stay upright, and HDR becomes ordinary colours that every screen shows.
 - `--mail` counts the limit for the whole message, in which an attachment takes 37 percent more.
 - Text, links and structure of a PDF stay as they are. Signed and encrypted ones are never changed.
