@@ -1,6 +1,6 @@
 //! Every way in which a PDF can hold a photo that tells about its origin.
 
-use lopdf::{Document, Object, Stream, dictionary};
+use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 
 use crate::Place;
 use crate::documents::{contains, document, saved};
@@ -256,6 +256,166 @@ fn a_photo_inside_a_page_tells_nothing() {
         let seen = image::load_from_memory(&all[start.unwrap() + 8..]).unwrap();
         assert_eq!(seen, image::load_from_memory(&photo).unwrap());
     }
+}
+
+/// The page of a document, for a test that adds something to it.
+fn page(document: &mut Document) -> &mut Dictionary {
+    let page = document.page_iter().next().unwrap();
+    document.get_dictionary_mut(page).unwrap()
+}
+
+#[track_caller]
+fn is_clean(document: &mut Document, name: &str) {
+    let place = Place::new();
+    place.write("a.pdf", saved(document));
+    let run = place.run(&["9MB", "a.pdf", "-o", "b.pdf"]).succeeded();
+    let all = everything(&place.read("b.pdf"));
+    for secret in SECRETS {
+        assert!(!contains(&all, secret), "{name}");
+    }
+    assert!(!run.out.contains("kept "), "{name} {}", run.out);
+    assert!(run.out.contains("removed   location"), "{name} {}", run.out);
+    // Nothing else is touched, and the photo is still whole.
+    assert!(contains(&all, b" EI Q % the end"), "{name}");
+    let start = all.windows(8).position(|part| part == b"/DCT ID ");
+    let seen = image::load_from_memory(&all[start.unwrap() + 8..]).expect(name);
+    assert_eq!(seen, image::load_from_memory(&telling()).unwrap(), "{name}");
+}
+
+#[test]
+fn a_photo_inside_a_page_is_found_in_any_spelling() {
+    const START: &str = "q 200 0 0 120 0 0 cm BI /W 200 /H 120 /CS /RGB /BPC 8";
+    for (entries, is_text) in [
+        ("/F[/DCT]ID ", false),
+        ("/F /D#43T ID ", false),
+        ("/#46 /DCT\0ID\0", false),
+        ("/Filter/DCTDecode % ID \n ID\r\n", false),
+        ("/F[/A85/DCT]ID ", true),
+        ("/F [/#4185 /DCT] ID\n", true),
+    ] {
+        let photo = if is_text {
+            base_85(&telling())
+        } else {
+            telling()
+        };
+        let drawing = [
+            START.as_bytes(),
+            entries.as_bytes(),
+            &photo,
+            b" EI Q % the end",
+        ]
+        .concat();
+        let mut document = document(1);
+        let content = document.add_object(Stream::new(dictionary! {}, drawing));
+        page(&mut document).set("Contents", content);
+        is_clean(&mut document, entries);
+    }
+}
+
+#[test]
+fn a_photo_may_begin_in_one_part_of_a_page_and_go_on_in_the_next() {
+    let whole = [
+        &b"q BI /W 200 /H 120 /CS /RGB /BPC 8 /F /DCT ID "[..],
+        &telling(),
+        b" EI Q % the end",
+    ]
+    .concat();
+    let id = whole.windows(2).position(|part| part == b"ID").unwrap();
+    for cut in [id, id - 1, id - 5, 4] {
+        let mut document = document(1);
+        let parts = [&whole[..cut], &whole[cut..]];
+        let parts =
+            parts.map(|part| document.add_object(Stream::new(dictionary! {}, part.to_vec())));
+        let list = parts.map(Object::Reference).to_vec();
+        page(&mut document).set("Contents", list);
+        is_clean(&mut document, &format!("{cut}"));
+    }
+}
+
+#[test]
+fn a_photo_is_found_wherever_something_is_drawn() {
+    let drawing = [
+        &b"q BI /W 200 /H 120 /CS /RGB /BPC 8 /F[/DCT]ID "[..],
+        &telling(),
+        b" EI Q % the end",
+    ]
+    .concat();
+    let form = dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 9.into(), 9.into()] };
+    let pattern = dictionary! { "PatternType" => 1, "PaintType" => 1, "TilingType" => 1 };
+    for kind in ["form", "pattern", "letter", "note", "button"] {
+        let mut document = document(1);
+        let entries = match kind {
+            "pattern" => pattern.clone(),
+            "letter" => Dictionary::new(),
+            _ => form.clone(),
+        };
+        let stream = document.add_object(Stream::new(entries, drawing.clone()));
+        let page = page(&mut document);
+        match kind {
+            "note" => {
+                let note = dictionary! { "Type" => "Annot", "Subtype" => "Stamp", "AP" => dictionary! { "N" => stream } };
+                page.set("Annots", vec![note.into()]);
+            }
+            "button" => {
+                let looks = dictionary! { "N" => dictionary! { "On" => stream } };
+                let button =
+                    dictionary! { "Type" => "Annot", "Subtype" => "Widget", "AP" => looks };
+                page.set("Annots", vec![button.into()]);
+            }
+            "letter" => {
+                let font = dictionary! { "Type" => "Font", "Subtype" => "Type3", "CharProcs" => dictionary! { "a" => stream } };
+                page.set(
+                    "Resources",
+                    dictionary! { "Font" => dictionary! { "F3" => font } },
+                );
+            }
+            "pattern" => page.set(
+                "Resources",
+                dictionary! { "Pattern" => dictionary! { "P" => stream } },
+            ),
+            _ => page.set(
+                "Resources",
+                dictionary! { "XObject" => dictionary! { "X" => stream } },
+            ),
+        }
+        is_clean(&mut document, kind);
+    }
+}
+
+#[test]
+fn says_when_an_image_inside_a_page_is_not_understood() {
+    for entries in ["/F /Secret ID ", "/F [/Fl /DCT] ID ", "/F /DCT "] {
+        let place = Place::new();
+        let mut document = document(1);
+        let drawing = [b"q BI /W 200 ", entries.as_bytes(), &telling(), b" EI Q"].concat();
+        let content = document.add_object(Stream::new(dictionary! {}, drawing));
+        page(&mut document).set("Contents", content);
+        place.write("a.pdf", saved(&mut document));
+        let run = place.run(&["9MB", "a.pdf"]).succeeded();
+        let kept = "  kept      the metadata of 1 image that cannot be read\n";
+        assert!(run.out.contains(kept), "{entries} {}", run.out);
+    }
+}
+
+#[test]
+fn many_images_without_an_end_take_no_time() {
+    let place = Place::new();
+    let mut document = document(1);
+    let content = document.add_object(Stream::new(
+        dictionary! {},
+        b" BI /F [/A85 /DCT] ID ".repeat(80_000),
+    ));
+    page(&mut document).set("Contents", content);
+    place.write("a.pdf", saved(&mut document));
+    let start = std::time::Instant::now();
+    let run = place.run(&["9MB", "a.pdf"]).succeeded();
+    assert!(
+        run.out.contains("80000 images that cannot be read"),
+        "{}",
+        run.out
+    );
+    // One after the other in full took minutes.
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
 
 #[test]

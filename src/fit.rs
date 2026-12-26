@@ -72,7 +72,12 @@ pub(crate) fn fit(path: &Path, request: &Request, status: &Status) -> Result<Out
             if kind == PictureKind::Gif && picture::is_animated(&bytes) {
                 media::fit(&job, &source.path, source.size, "gif", request.target)?
             } else {
-                picture::fit(&job, &bytes, kind)?
+                let fit = |job: &Job| picture::fit(job, &bytes, kind);
+                if picture::is_lossy(&bytes, kind) {
+                    job.no_larger(source.size, fit)?
+                } else {
+                    fit(&job)?
+                }
             }
         }
         Kind::Media(format) => media::fit(&job, &source.path, source.size, format, request.target)?,

@@ -50,6 +50,7 @@ impl Input {
 }
 
 /// The programs, the directory they work in and the file that they work on.
+#[derive(Clone)]
 pub(super) struct Ffmpeg<'a> {
     pub(super) directory: PathBuf,
     /// The original, for messages.

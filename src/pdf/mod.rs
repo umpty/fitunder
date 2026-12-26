@@ -1,6 +1,7 @@
 //! Documents: text and drawings stay as they are, and images get smaller.
 
 mod coding;
+mod drawing;
 mod image;
 mod placement;
 mod told;

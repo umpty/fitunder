@@ -23,8 +23,9 @@ pub(crate) use plan::Target;
 use probe::Media;
 
 /// Everything that the steps for one file share.
+#[derive(Clone)]
 struct Work<'a> {
-    job: &'a Job<'a>,
+    job: Job<'a>,
     ffmpeg: Ffmpeg<'a>,
     input: Input,
     media: Media,
@@ -60,7 +61,7 @@ pub(crate) fn fit(
         reason,
     })?;
     let work = Work {
-        job,
+        job: *job,
         ffmpeg,
         input,
         media,
@@ -74,11 +75,17 @@ pub(crate) fn fit(
     }
     work.check_ending(work.ending())?;
     let encoders = Encoders::choose(&work.ffmpeg, target, work.media.video.is_some())?;
-    let mut fitted = if work.media.video.is_some() {
-        film::fit(&work, &encoders)?
-    } else {
-        sound::fit(&work, &encoders)?
-    };
+    let mut fitted = job.no_larger(size, |job| {
+        let work = Work {
+            job: *job,
+            ..work.clone()
+        };
+        if work.media.video.is_some() {
+            film::fit(&work, &encoders)
+        } else {
+            sound::fit(&work, &encoders)
+        }
+    })?;
     fitted.removed = work.removed();
     fitted.left_out = work.media.left_out(&work.media.main_tracks(), false);
     Ok(fitted)

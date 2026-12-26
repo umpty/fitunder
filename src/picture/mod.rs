@@ -144,6 +144,31 @@ pub(crate) fn is_animated(gif: &[u8]) -> bool {
     decoder.is_ok_and(|decoder| decoder.into_frames().take(2).flatten().count() > 1)
 }
 
+/// Whether the pixels lost something already. Then more bytes than the original
+/// has bring nothing back.
+pub(crate) fn is_lossy(file: &[u8], kind: PictureKind) -> bool {
+    match kind {
+        PictureKind::Heif => true,
+        PictureKind::Webp => {
+            let mut rest = file.get(12..).unwrap_or_default();
+            while let Some((name, after)) = rest.split_first_chunk::<4>() {
+                if name == b"VP8 " {
+                    return true;
+                }
+                let Some((&length, content)) = after.split_first_chunk() else {
+                    break;
+                };
+                let length = u32::from_le_bytes(length) as usize;
+                rest = content
+                    .get(length.next_multiple_of(2)..)
+                    .unwrap_or_default();
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Finds the version of an image that is closest to it and under the limit.
 pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
     let wanted = wanted(job, kind)?;
@@ -212,6 +237,18 @@ pub(crate) fn fit(job: &Job, file: &[u8], kind: PictureKind) -> Result<Fitted> {
             reason: Obstacle::NoRoom,
         }
     })?;
+    let mut best = best;
+    if kind == PictureKind::Png && best.is_exact {
+        let same = match job.metadata {
+            Metadata::Keep => Some(file.to_vec()),
+            Metadata::Remove => png::stripped(file).map(|(bytes, _)| bytes),
+        };
+        // Some programs pack better than this one.
+        if let Some(same) = same.filter(|same| same.len() < best.bytes.len()) {
+            best.bytes = same;
+            changes.clear();
+        }
+    }
     let mut fitted = described(best, kind, was, &changes);
     match job.metadata {
         Metadata::Remove => {

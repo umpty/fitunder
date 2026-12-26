@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use crate::destination::Destination;
 use crate::limit::Limit;
 use crate::metadata::{Metadata, Traces};
+use crate::problem::Problem;
 use crate::status::Status;
 use crate::workspace::Workspace;
 
 /// Everything that decides about the result for one file.
+#[derive(Clone, Copy)]
 pub(crate) struct Job<'a> {
     /// The file, as the user named it.
     pub(crate) path: &'a Path,
@@ -20,6 +22,28 @@ pub(crate) struct Job<'a> {
     pub(crate) destination: &'a Destination,
     pub(crate) status: &'a Status,
     pub(crate) workspace: &'a Workspace,
+}
+
+impl Job<'_> {
+    /// Makes a result that is no larger than an original of `size` bytes, when
+    /// that is possible and the limit allows more.
+    pub(crate) fn no_larger<T>(
+        &self,
+        size: u64,
+        make: impl Fn(&Job) -> Result<T, Problem>,
+    ) -> Result<T, Problem> {
+        if self.limit.admits(size) {
+            let limit = Limit::of(size + 1);
+            let result = make(&Job {
+                limit: &limit,
+                ..*self
+            });
+            if !matches!(result, Err(Problem::Impossible { .. })) {
+                return result;
+            }
+        }
+        make(self)
+    }
 }
 
 /// A result that is under the limit but not at its place yet.
