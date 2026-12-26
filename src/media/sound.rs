@@ -4,13 +4,17 @@ use super::codec::Encoders;
 use super::plan::{LEAST_SOUND, Sound, Target, overhead};
 use super::probe::Audio;
 use super::{Work, size_of};
+use crate::bracket::Bracket;
 use crate::fitted::{Content, Detail, Fitted};
 use crate::metadata::Traces;
 use crate::problem::{Obstacle, Problem, Result};
 
-/// The part of the limit that a first try aims for.
+/// The part of the limit that a try aims for.
 const AIM: f64 = 0.985;
-const MOST_TRIES: usize = 6;
+/// The part that is enough.
+const ENOUGH: f64 = 0.96;
+const MOST_TRIES: usize = 8;
+const BEST: &str = "best";
 
 /// Writes a file with nothing but the sound, and returns what became of it.
 pub(super) fn encode(
@@ -55,6 +59,11 @@ pub(super) fn encode(
         ]);
     }
     options.extend(work.metadata_options());
+    let language = work.media.language();
+    let language = language.map(|language| format!("language={language}"));
+    if let Some(language) = &language {
+        options.extend(["-metadata:s:a:0", language]);
+    }
     options.push(file);
     let progress = work.progress("encoding the sound", seconds);
     work.ffmpeg
@@ -97,32 +106,50 @@ pub(super) fn fit(work: &Work, encoders: &Encoders) -> Result<Fitted> {
     let extra = overhead(seconds, 0.0, true);
     let floor = extra + seconds * LEAST_SOUND as f64 / 8.0;
     let name = format!("sound.{}", work.ending());
-    let mut bits = ((limit * AIM - extra) * 8.0 / seconds).max(0.0);
-    let mut caution = 1.0;
+    let most = Sound::best(audio, work.target) as f64;
+    let mut bits = ((limit * AIM - extra) * 8.0 / seconds).min(most);
+    let mut bracket = Bracket::default();
+    let mut best: Option<(u64, Detail)> = None;
     for _ in 0..MOST_TRIES {
         if bits < LEAST_SOUND as f64 {
             break;
         }
-        let bit_rate = (bits as u64).min(Sound::best(audio, work.target));
-        let sound = Sound::new(bit_rate, audio.channels, work.target);
+        let sound = Sound::new(bits as u64, audio.channels, work.target);
         let detail = encode(work, encoders, audio, sound, (&name, seconds))?;
         let path = work.job.workspace.path(&name);
         let size = size_of(&path)?;
-        if work.job.limit.admits(size) {
-            return Ok(Fitted {
-                content: Content::File(path),
-                extension: work.ending(),
-                details: vec![detail],
-                removed: Traces::default(),
-                left_out: Vec::new(),
-                similarity: None,
-            });
+        let is_fitting = work.job.limit.admits(size);
+        if is_fitting && best.as_ref().is_none_or(|(best, _)| size > *best) {
+            let kept = work.job.workspace.path(BEST);
+            std::fs::rename(&path, &kept)
+                .map_err(|source| Problem::Write { path: kept, source })?;
+            best = Some((size, detail));
         }
+        if is_fitting && (size as f64 >= limit * ENOUGH || bits >= most) {
+            break;
+        }
+        let excess = (size as f64 / (limit * AIM)).ln();
+        let next = bracket.next(bits.ln(), excess, is_fitting, 1.0).exp();
         // Some encoders have steps, and only a larger change reaches the next.
-        caution *= AIM;
-        bits = bit_rate as f64 * (limit / size as f64) * caution;
+        bits = if is_fitting {
+            next
+        } else {
+            next.min(bits * AIM)
+        }
+        .min(most);
+        if bracket.width().is_some_and(|width| width < 0.01) {
+            break;
+        }
     }
-    Err(work.impossible(Obstacle::Floor(floor as u64)))
+    let (_, detail) = best.ok_or_else(|| work.impossible(Obstacle::Floor(floor as u64)))?;
+    Ok(Fitted {
+        content: Content::File(work.job.workspace.path(BEST)),
+        extension: work.ending(),
+        details: vec![detail],
+        removed: Traces::default(),
+        left_out: Vec::new(),
+        similarity: None,
+    })
 }
 
 impl Work<'_> {

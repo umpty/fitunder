@@ -15,9 +15,17 @@ struct Answer {
     #[serde(default)]
     streams: Vec<Stream>,
     #[serde(default)]
-    chapters: Vec<serde::de::IgnoredAny>,
+    chapters: Vec<RawChapter>,
     #[serde(default)]
     format: Format,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawChapter {
+    start_time: Option<String>,
+    end_time: Option<String>,
+    #[serde(default)]
+    tags: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -90,6 +98,8 @@ pub(super) struct Video {
     pub(super) rate: f64,
     pub(super) light: Light,
     pub(super) is_interlaced: bool,
+    /// Whether the pixels are stored in the way that every decoder knows.
+    pub(super) has_usual_pixels: bool,
     /// Whether the pixels are red, green and blue, as on a screen.
     pub(super) is_rgb: bool,
     /// Whether the file says how colours are coded.
@@ -108,13 +118,58 @@ pub(super) struct Audio {
     pub(super) starts_at_once: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TrackKind {
+    Video,
+    Audio,
+    Subtitle,
+    /// A picture of the whole, as in a music file.
+    Cover,
+    /// Another file, such as a font for the subtitles.
+    Attachment,
+}
+
+/// Any track that a copy can hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Track {
+    pub(super) index: usize,
+    pub(super) kind: TrackKind,
+    pub(super) codec: String,
+    language: Option<String>,
+    /// The name and the type of an attachment.
+    file: Option<(String, String)>,
+}
+
+impl Track {
+    /// What a copy has to say about the track so that it stays of use.
+    pub(super) fn needed_tags(&self) -> Vec<(&'static str, &str)> {
+        let mut tags = Vec::new();
+        if let Some(language) = &self.language {
+            tags.push(("language", language.as_str()));
+        }
+        if let Some((name, kind)) = &self.file {
+            tags.extend([("filename", name.as_str()), ("mimetype", kind)]);
+        }
+        tags
+    }
+}
+
+/// A part of a film with a title, in milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Chapter {
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) title: String,
+}
+
 /// The parts of a file that a result is made of, and what else it has.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Media {
     pub(super) seconds: Option<f64>,
     pub(super) video: Option<Video>,
     pub(super) audio: Option<Audio>,
-    pub(super) others: Vec<String>,
+    pub(super) tracks: Vec<Track>,
+    pub(super) chapters: Vec<Chapter>,
     pub(super) traces: Traces,
 }
 
@@ -155,34 +210,6 @@ impl Media {
             return Err("it has neither video nor sound".to_owned());
         }
 
-        let mut others = Vec::new();
-        let mut leave_out = |count: usize, one: &str, many: &str| match count {
-            0 => {}
-            1 => others.push(one.to_owned()),
-            _ => others.push(format!("{count} {many}")),
-        };
-        leave_out(
-            films.len().saturating_sub(1),
-            "a second video track",
-            "more video tracks",
-        );
-        leave_out(
-            sounds.len().saturating_sub(1),
-            "a second audio track",
-            "more audio tracks",
-        );
-        leave_out(
-            of_type("subtitle").count(),
-            "subtitles",
-            "tracks of subtitles",
-        );
-        leave_out(answer.chapters.len().min(1), "chapters", "");
-        leave_out(
-            of_type("video").filter(is_cover).count().min(1),
-            "the cover image",
-            "",
-        );
-
         let seconds = [answer.format.duration.as_ref()]
             .into_iter()
             .chain(answer.streams.iter().map(|stream| stream.duration.as_ref()))
@@ -196,8 +223,79 @@ impl Media {
             seconds,
             video,
             audio,
-            others,
+            tracks: answer.streams.iter().filter_map(Stream::track).collect(),
+            chapters: answer
+                .chapters
+                .iter()
+                .filter_map(RawChapter::read)
+                .collect(),
             traces: answer.traces(),
+        })
+    }
+}
+
+impl Media {
+    /// The tracks that an encoded result is made of.
+    pub(super) fn main_tracks(&self) -> Vec<usize> {
+        let video = self.video.iter().map(|video| video.index);
+        video
+            .chain(self.audio.iter().map(|audio| audio.index))
+            .collect()
+    }
+
+    /// The language of the sound, when the file tells it.
+    pub(super) fn language(&self) -> Option<&str> {
+        let index = self.audio.as_ref()?.index;
+        let track = self.tracks.iter().find(|track| track.index == index)?;
+        track.language.as_deref()
+    }
+
+    /// Names what a result with only these tracks does not have.
+    pub(super) fn left_out(&self, kept: &[usize], has_chapters: bool) -> Vec<String> {
+        const NAMES: [(TrackKind, &str, &str); 5] = [
+            (
+                TrackKind::Video,
+                "a second video track",
+                "more video tracks",
+            ),
+            (
+                TrackKind::Audio,
+                "a second audio track",
+                "more audio tracks",
+            ),
+            (TrackKind::Subtitle, "subtitles", "tracks of subtitles"),
+            (TrackKind::Cover, "the cover image", "cover images"),
+            (TrackKind::Attachment, "an attached file", "attached files"),
+        ];
+        let mut names = Vec::new();
+        for (kind, one, many) in NAMES {
+            let lost = self.tracks.iter();
+            let lost = lost.filter(|track| track.kind == kind && !kept.contains(&track.index));
+            match lost.count() {
+                0 => {}
+                1 => names.push(one.to_owned()),
+                count => names.push(format!("{count} {many}")),
+            }
+        }
+        if !has_chapters && !self.chapters.is_empty() {
+            names.push("chapters".to_owned());
+        }
+        names
+    }
+}
+
+impl RawChapter {
+    fn read(&self) -> Option<Chapter> {
+        let time = |text: Option<&String>| {
+            let seconds: f64 = text?.parse().ok()?;
+            (0.0..LONGEST)
+                .contains(&seconds)
+                .then_some((seconds * 1000.0) as u64)
+        };
+        Some(Chapter {
+            start: time(self.start_time.as_ref())?,
+            end: time(self.end_time.as_ref())?,
+            title: self.tags.get("title").cloned().unwrap_or_default(),
         })
     }
 }
@@ -231,7 +329,8 @@ impl Answer {
         if self
             .streams
             .iter()
-            .any(|stream| stream.codec_type == "data")
+            // The titles of chapters are a track of their own in some files.
+            .any(|stream| stream.codec_type == "data" && self.chapters.is_empty())
         {
             traces.add(Trace::Other);
         }
@@ -240,6 +339,38 @@ impl Answer {
 }
 
 impl Stream {
+    /// A track for a copy, or none for data that no result takes.
+    fn track(&self) -> Option<Track> {
+        let is_cover = self.disposition.get("attached_pic") == Some(&1);
+        let kind = match self.codec_type.as_str() {
+            "video" if is_cover => TrackKind::Cover,
+            "video" => TrackKind::Video,
+            "audio" if self.channels > 0 => TrackKind::Audio,
+            "subtitle" => TrackKind::Subtitle,
+            "attachment" => TrackKind::Attachment,
+            _ => return None,
+        };
+        let tag = |wanted: &str| {
+            let mut tags = self.tags.iter();
+            let found = tags.find(|(name, _)| name.eq_ignore_ascii_case(wanted));
+            found.map(|(_, value)| value.clone())
+        };
+        let is_language = |text: &String| {
+            text != "und"
+                && (2..=35).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        };
+        Some(Track {
+            index: self.index,
+            kind,
+            codec: name(&self.codec_name),
+            language: tag("language").filter(is_language),
+            file: tag("filename").zip(tag("mimetype")),
+        })
+    }
+
     fn video(&self) -> Result<Video, String> {
         let (width, height) = (self.width, self.height);
         if width == 0 || height == 0 || width > LARGEST_SIDE || height > LARGEST_SIDE {
@@ -285,6 +416,7 @@ impl Stream {
                 _ => Light::Standard,
             },
             is_interlaced: matches!(self.field_order.as_deref(), Some("tt" | "bb" | "tb" | "bt")),
+            has_usual_pixels: matches!(self.pix_fmt.as_str(), "yuv420p" | "yuvj420p"),
             is_rgb: ["rgb", "bgr", "gbr", "argb", "abgr", "0rgb", "0bgr", "pal8"]
                 .iter()
                 .any(|layout| self.pix_fmt.starts_with(layout)),
@@ -352,28 +484,24 @@ mod tests {
         {"index":2,"codec_type":"audio","codec_name":"ac3","channels":6},
         {"index":3,"codec_type":"data"},
         {"index":4,"codec_type":"subtitle"}],
-        "chapters":[{"id":0},{"id":1}],
+        "chapters":[{"start_time":"0","end_time":"1.5","tags":{"title":"One"}}],
         "format":{"duration":"12.6","tags":{"major_brand":"qt  ","encoder":"Lavf61",
         "com.apple.quicktime.location.ISO6709":"+52","com.apple.quicktime.model":"phone"}}}"#;
 
     #[test]
     fn reads_the_answer_about_a_phone_video() {
         let media = Media::read(PHONE.as_bytes()).unwrap();
-        let video = media.video.unwrap();
+        let video = media.video.as_ref().unwrap();
         assert_eq!(video.size, (2160, 3840));
         assert_eq!((video.light, video.codec.as_str()), (Light::Hlg, "HEVC"));
         assert!((video.rate - 59.8).abs() < 0.01 && !video.needs_dolby);
-        let audio = media.audio.unwrap();
+        let audio = media.audio.as_ref().unwrap();
         assert_eq!((audio.index, audio.bit_rate), (1, Some(191_000)));
         assert_eq!(media.seconds, Some(12.6));
-        assert_eq!(
-            media.others,
-            ["a second audio track", "subtitles", "chapters"]
-        );
-        assert_eq!(
-            media.traces.names(),
-            ["location", "date", "device", "other metadata"]
-        );
+        let lost = ["a second audio track", "subtitles", "chapters"];
+        assert_eq!(media.left_out(&media.main_tracks(), false), lost);
+        assert_eq!(media.left_out(&[0, 1, 2, 4], true), [""; 0]);
+        assert_eq!(media.traces.names(), ["location", "date", "device"]);
     }
 
     #[test]

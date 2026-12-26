@@ -56,6 +56,8 @@ fitunder 10MB --json clip.mov
 - `10MB` is ten million bytes, the smaller of the two meanings, and `10MiB` the larger. The result is always smaller than that.
 - Location, dates, device, author and descriptions are left out, also from the photos in a PDF. The output says what was there, and what could not be removed. `--keep-metadata` keeps them.
 - Phone videos stay upright, and HDR becomes ordinary colours that every screen shows.
+- Video and sound that fit already are copied without loss, with chapters and languages, when they play everywhere. Otherwise they are encoded, unless `--output` names the kind of file they are.
+- Results are H.264 and AAC, which play nearly everywhere. `--for web` makes AV1 and Opus, which look better at small sizes. Chrome, Edge and Firefox play them, Safari only on devices with a decoder for AV1, from the iPhone 15 Pro and the M3 on.
 - `--mail` counts the limit for the whole message, in which an attachment takes 37 percent more.
 - Text, links and structure of a PDF stay as they are. Signed and encrypted ones are never changed.
 - Files are told by their content, and ffmpeg can open nothing but the file it is given.
@@ -70,7 +72,7 @@ At the same limit, on seven combinations of clip and limit, by VMAF, where 100 i
 | Talking heads, 10 s in 400 KB | 77 | 64 | 61 | 58 |
 | Screen recording, 16 s in 500 KB | 81 | 38 | 59 | 65 |
 
-It takes longer: a minute or two for these clips with 4 threads, and several times that with `--for web`. All results, photos too, and how to repeat them are in [compare](compare/README.md).
+It takes longer: a minute or two for these clips with 4 threads. `--for web` takes several times as long as the clip plays, up to 80 seconds for 20 seconds on an idle machine with 4 threads and minutes on a busy one. All results, photos too, and how to repeat them are in [compare](compare/README.md).
 
 ## Development
 
