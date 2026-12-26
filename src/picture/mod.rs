@@ -34,6 +34,17 @@ pub(crate) struct Picture {
     pub(crate) profile: Option<Profile>,
 }
 
+/// The coded picture without what it tells, and the ending of its file. None for
+/// a damaged one, and for formats that cannot be cleaned.
+pub(crate) fn cleaned(file: &[u8]) -> Option<(Vec<u8>, Traces, &'static str)> {
+    if let Some(picture) = stripped(file) {
+        let traces = picture.traces();
+        return Some((picture.bytes, traces, "jpg"));
+    }
+    let (bytes, traces) = png::stripped(file)?;
+    Some((bytes, traces, "png"))
+}
+
 /// What decoding changed already, because no result can have it.
 pub(crate) type Changes = Vec<&'static str>;
 

@@ -1,8 +1,11 @@
 //! The same streams without what they tell, for a file that fits already.
 
+use std::ffi::OsString;
 use std::fmt::Write;
 use std::fs;
 
+use super::cover::{COVER_TAG, Enclosed};
+use super::ffmpeg::Input;
 use super::plan::{Target, is_shown_everywhere};
 use super::probe::{Media, Track, TrackKind, Video};
 use super::{Work, size_of};
@@ -10,7 +13,7 @@ use crate::fitted::{Content, Detail, Fitted};
 use crate::metadata::Metadata;
 use crate::problem::{Problem, Result};
 
-const CHAPTERS: &str = "chapters.txt";
+const TAGS: &str = "tags.txt";
 const COPY: &str = "copy";
 
 /// A container, and which tracks go into it.
@@ -46,7 +49,8 @@ impl Plan {
         let has_place = |track: &&Track| match track.kind {
             TrackKind::Attachment => muxer == "matroska",
             TrackKind::Subtitle => muxer != "webm" || track.codec == "webvtt",
-            TrackKind::Video | TrackKind::Audio | TrackKind::Cover => true,
+            TrackKind::Cover => !matches!(muxer, "webm" | "mov"),
+            TrackKind::Video | TrackKind::Audio => true,
         };
         Some(Self {
             ending,
@@ -75,6 +79,7 @@ impl Plan {
         };
         let is_kept = |track: &&Track| {
             track.index == video.index
+                || track.kind == TrackKind::Cover && muxer == "mp4"
                 || track.kind == TrackKind::Audio && Some(track.codec.as_str()) == sound
         };
         Some(Self {
@@ -121,36 +126,22 @@ impl Work<'_> {
         };
         self.job.destination.check(plan.ending)?;
 
-        let mut inputs = vec![self.input.arguments()];
-        let mut options: Vec<String> = Vec::new();
-        for index in &plan.tracks {
-            options.extend(["-map".to_owned(), format!("0:{index}")]);
+        // One picture for each chapter has no place in what ffmpeg writes.
+        let tracks = self.media.tracks.iter();
+        let (inside, streams): (Vec<&Track>, Vec<&Track>) = tracks
+            .filter(|track| plan.tracks.contains(&track.index) && !track.is_timed)
+            .partition(|track| matches!(track.kind, TrackKind::Cover | TrackKind::Attachment));
+        let Ok(mut enclosed) = self.enclosed(&inside) else {
+            return Ok(None);
+        };
+        if is_ogg(plan.muxer) {
+            // ffmpeg writes a tag only once.
+            enclosed.truncate(1);
         }
-        let mut add = |parts: &[&str]| options.extend(parts.iter().map(|&part| part.to_owned()));
-        add(&["-c", "copy"]);
-        match self.job.metadata {
-            Metadata::Keep => add(&["-map_metadata", "0", "-map_chapters", "0"]),
-            Metadata::Remove => {
-                // The titles of chapters are only kept from a file that tells
-                // nothing else.
-                let path = self.job.workspace.path(CHAPTERS);
-                fs::write(&path, self.chapters())
-                    .map_err(|source| Problem::Write { path, source })?;
-                inputs.push(["-f", "ffmetadata", "-i", CHAPTERS].map(Into::into).into());
-                add(&["-map_metadata", "1", "-map_metadata:s", "-1"]);
-                add(&["-map_chapters", "1", "-fflags", "+bitexact"]);
-                for (place, index) in plan.tracks.iter().enumerate() {
-                    let track = self.media.tracks.iter().find(|track| track.index == *index);
-                    for (name, value) in track.into_iter().flat_map(Track::needed_tags) {
-                        add(&[&format!("-metadata:s:{place}"), &format!("{name}={value}")]);
-                    }
-                }
-            }
-        }
-        if matches!(plan.muxer, "mov" | "mp4" | "ipod") {
-            add(&["-movflags", self.movflags()]);
-        }
-        add(&["-f", plan.muxer, COPY]);
+
+        let Ok((inputs, options)) = self.arranged(plan.muxer, &streams, &enclosed) else {
+            return Ok(None);
+        };
         let options: Vec<&str> = options.iter().map(String::as_str).collect();
         // Some streams cannot be copied. They are encoded like in a large file.
         if self.ffmpeg.encode(&inputs, &options, |_| {}).is_err() {
@@ -177,14 +168,121 @@ impl Work<'_> {
             .map(|video| ("video", shown(video)));
         let audio = self.media.audio.as_ref();
         let audio = audio.map(|audio| ("audio", audio.codec.clone()));
+        let mut removed = self.removed();
+        let mut kept: Vec<usize> = streams.iter().map(|track| track.index).collect();
+        for one in enclosed {
+            kept.push(one.track.index);
+            removed.extend(one.traces);
+        }
+        let mut left_out = self.media.left_out(&kept, plan.muxer != "webm");
+        if self.has_cover_instead_of_tags(plan.muxer, kept.len() - streams.len()) {
+            let input = Input::new(&path, "mov")?;
+            let result = Media::read(&self.ffmpeg.probe(&input)?);
+            let result = result.map_or_default(|media| media.tags);
+            match self.media.tags.difference(&result).count() {
+                0 => {}
+                1 => left_out.push("a tag".to_owned()),
+                count => left_out.push(format!("{count} tags")),
+            }
+        }
         Ok(Some(Fitted {
             content: Content::File(path),
             extension: plan.ending,
             details: video.into_iter().chain(audio).map(detail).collect(),
-            removed: self.removed(),
-            left_out: self.media.left_out(&plan.tracks, plan.muxer != "webm"),
+            removed,
+            left_out,
             similarity: None,
         }))
+    }
+
+    /// Whether the usual tags are all that is kept, because ffmpeg writes either
+    /// any tag or a cover.
+    fn has_cover_instead_of_tags(&self, muxer: &str, covers: usize) -> bool {
+        self.job.metadata == Metadata::Keep && matches!(muxer, "mp4" | "ipod") && covers > 0
+    }
+
+    /// The inputs and options that put these parts together.
+    fn arranged(
+        &self,
+        muxer: &str,
+        streams: &[&Track],
+        enclosed: &[Enclosed],
+    ) -> Result<(Vec<Vec<OsString>>, Vec<String>)> {
+        let is_kept = self.job.metadata == Metadata::Keep;
+        let mut inputs = vec![self.input.arguments()];
+        let mut maps: Vec<String> = Vec::new();
+        let mut options: Vec<String> = Vec::new();
+        let mut add = |parts: &[&str]| options.extend(parts.iter().map(|&part| part.to_owned()));
+        let mut place = 0;
+        for track in streams {
+            maps.extend(["-map".to_owned(), format!("0:{}", track.index)]);
+            if !is_kept {
+                for (name, value) in track.needed_tags() {
+                    add(&[&format!("-metadata:s:{place}"), &format!("{name}={value}")]);
+                }
+            }
+            place += 1;
+        }
+        let mut tags = String::new();
+        for one in enclosed {
+            if is_ogg(muxer) {
+                let _ = writeln!(tags, "{COVER_TAG}={}", escaped(&self.cover_value(one)?));
+                continue;
+            }
+            if muxer == "matroska" {
+                add(&["-attach", &one.name]);
+                let tags = match &one.called {
+                    Some((name, kind)) => vec![("filename", name.as_str()), ("mimetype", *kind)],
+                    None => one.track.needed_tags(),
+                };
+                for (name, value) in tags {
+                    add(&[&format!("-metadata:s:{place}"), &format!("{name}={value}")]);
+                }
+            } else {
+                maps.extend(["-map".to_owned(), format!("{}:0", inputs.len())]);
+                inputs.push(["-f", "image2", "-i", &one.name].map(Into::into).into());
+                add(&[&format!("-disposition:{place}"), "attached_pic"]);
+            }
+            place += 1;
+        }
+        add(&["-c", "copy"]);
+        if is_kept {
+            add(&["-map_metadata", "0", "-map_chapters", "0"]);
+        } else {
+            add(&["-map_metadata:s", "-1", "-fflags", "+bitexact"]);
+        }
+        if !is_kept || !tags.is_empty() {
+            // The titles of chapters are only kept from a file that tells
+            // nothing else, and a cover is too long for an argument.
+            let text = if is_kept {
+                self.own_tags()? + &tags
+            } else {
+                self.chapters() + "[STREAM]\n" + &tags
+            };
+            let path = self.job.workspace.path(TAGS);
+            fs::write(&path, text).map_err(|source| Problem::Write { path, source })?;
+            let input = inputs.len().to_string();
+            inputs.push(["-f", "ffmetadata", "-i", TAGS].map(Into::into).into());
+            if !is_kept {
+                add(&["-map_metadata", &input, "-map_chapters", &input]);
+            }
+            if !tags.is_empty() {
+                add(&["-map_metadata:s:0", &format!("{input}:s:0")]);
+            }
+        }
+        if matches!(muxer, "mov" | "mp4" | "ipod") {
+            add(&[
+                "-movflags",
+                if self.has_cover_instead_of_tags(muxer, enclosed.len()) {
+                    "+faststart"
+                } else {
+                    self.movflags()
+                },
+            ]);
+        }
+        add(&["-f", muxer, COPY]);
+        maps.extend(options);
+        Ok((inputs, maps))
     }
 
     /// The chapters in the format of ffmpeg.
@@ -193,19 +291,40 @@ impl Work<'_> {
         for chapter in &self.media.chapters {
             let _ = write!(
                 text,
-                "[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle=",
-                chapter.start, chapter.end
+                "[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={}\n",
+                chapter.start,
+                chapter.end,
+                escaped(&chapter.title)
             );
-            for character in chapter.title.chars() {
-                if matches!(character, '=' | ';' | '#' | '\\' | '\n') {
-                    text.push('\\');
-                }
-                text.push(character);
-            }
-            text.push('\n');
         }
         text
     }
+
+    /// All tags of the sound in the format of ffmpeg, which ends with them.
+    fn own_tags(&self) -> Result<String> {
+        const OWN: &str = "own.txt";
+        let options = ["-map", "0:a:0", "-c", "copy", "-f", "ffmetadata", OWN];
+        self.ffmpeg
+            .encode(&[self.input.arguments()], &options, |_| {})?;
+        let path = self.job.workspace.path(OWN);
+        fs::read_to_string(&path).map_err(|source| Problem::Read { path, source })
+    }
+}
+
+fn is_ogg(muxer: &str) -> bool {
+    matches!(muxer, "ogg" | "opus")
+}
+
+/// A text as a value of a tag in the format of ffmpeg.
+fn escaped(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '=' | ';' | '#' | '\\' | '\n') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 fn shown(video: &Video) -> String {

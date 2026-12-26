@@ -1,6 +1,6 @@
 //! What ffprobe says about a file, as far as it matters here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -138,6 +138,10 @@ pub(super) struct Track {
     language: Option<String>,
     /// The name and the type of an attachment.
     file: Option<(String, String)>,
+    /// Width and height of a picture.
+    pub(super) size: (u32, u32),
+    /// Whether it is a picture for each chapter instead of one for all.
+    pub(super) is_timed: bool,
 }
 
 impl Track {
@@ -171,6 +175,8 @@ pub(super) struct Media {
     pub(super) tracks: Vec<Track>,
     pub(super) chapters: Vec<Chapter>,
     pub(super) traces: Traces,
+    /// The names of what the file says about itself.
+    pub(super) tags: BTreeSet<String>,
 }
 
 impl Media {
@@ -230,6 +236,9 @@ impl Media {
                 .filter_map(RawChapter::read)
                 .collect(),
             traces: answer.traces(),
+            tags: (answer.format.tags.keys())
+                .map(|name| name.to_ascii_lowercase())
+                .collect(),
         })
     }
 }
@@ -368,6 +377,8 @@ impl Stream {
             codec: name(&self.codec_name),
             language: tag("language").filter(is_language),
             file: tag("filename").zip(tag("mimetype")),
+            size: (self.width, self.height),
+            is_timed: self.disposition.get("timed_thumbnails") == Some(&1),
         })
     }
 
