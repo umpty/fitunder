@@ -106,6 +106,21 @@ pub(crate) fn without_traces(file: &[u8]) -> Option<Stripped> {
     }
 }
 
+/// Whether the programs of Adobe, or one like them, wrote the file.
+pub(crate) fn is_by_adobe(file: &[u8]) -> bool {
+    let mut rest = file.get(2..).unwrap_or_default();
+    loop {
+        while rest.starts_with(&[0xff, 0xff]) {
+            rest = &rest[1..];
+        }
+        match next_segment(&mut rest) {
+            Some((APPLICATION_14, content)) if content.starts_with(b"Adobe") => return true,
+            None | Some((START_OF_SCAN, _)) => return false,
+            Some(_) => {}
+        }
+    }
+}
+
 /// Takes the next marker with its content, unless the file is damaged there.
 fn next_segment<'a>(rest: &mut &'a [u8]) -> Option<(u16, &'a [u8])> {
     let marker = u16::from_be_bytes(*rest.first_chunk()?);
@@ -171,6 +186,20 @@ mod tests {
         let result = stripped(&told).unwrap();
         assert_eq!(result.bytes, turned);
         assert_eq!(result.traces().names(), ["descriptions", "other metadata"]);
+    }
+
+    #[test]
+    fn finds_the_mark_of_adobe_behind_a_small_picture() {
+        let mut segments = Vec::new();
+        segment(
+            &mut segments,
+            APPLICATION_1,
+            &[EXIF, &picture(&[])].concat(),
+        );
+        assert!(!is_by_adobe(&picture(&segments)));
+        segment(&mut segments, APPLICATION_14, b"Adobe\0d");
+        assert!(is_by_adobe(&picture(&segments)));
+        assert!(!is_by_adobe(b"") && !is_by_adobe(b"\xff\xd8\xff\xee\0"));
     }
 
     #[test]

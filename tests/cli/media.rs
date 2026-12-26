@@ -55,7 +55,7 @@ fn seconds(value: &Value) -> f64 {
 }
 
 /// The average colour of a rectangle in the first picture.
-fn colour(place: &Place, name: &str, rectangle: &str) -> [u8; 3] {
+pub(crate) fn colour(place: &Place, name: &str, rectangle: &str) -> [u8; 3] {
     ffmpeg(
         place,
         &format!(
@@ -384,6 +384,29 @@ fn a_file_that_fits_still_plays_where_it_has_to() {
 }
 
 #[test]
+fn a_result_is_never_larger_than_an_original_that_fits() {
+    let place = Place::new();
+    // Few bits and many pixels, as from the encoder of a phone.
+    ffmpeg(
+        &place,
+        &format!(
+            "-f lavfi -i {MOVING} -f lavfi -i {TONE} -c:v libx264 -preset slow -crf 30 -pix_fmt yuv444p -c:a aac -b:a 64k a.mp4"
+        ),
+    );
+    ffmpeg(
+        &place,
+        &format!("-f lavfi -i {TONE} -c:a libopus -b:a 48k a.ogg"),
+    );
+    for (name, result) in [("a.mp4", "a-under-40MB.mp4"), ("a.ogg", "a-under-40MB.m4a")] {
+        let run = place.run(&["40MB", name]).succeeded();
+        assert!(!run.out.contains("unchanged"), "{}", run.out);
+        let (before, after) = (place.read(name).len(), place.read(result).len());
+        assert!(after <= before, "{name} {before} {after}");
+        assert!(after * 10 > before * 8, "{name} {before} {after}");
+    }
+}
+
+#[test]
 fn six_channels_stay_when_there_is_room() {
     let place = Place::new();
     ffmpeg(
@@ -490,6 +513,19 @@ fn the_web_gets_newer_codecs() {
         probe(&place, "sound-under-20KB.ogg")["streams"][0]["codec_name"],
         "opus"
     );
+}
+
+#[test]
+fn a_first_try_that_is_far_too_large_is_not_the_last() {
+    let place = Place::new();
+    // The noise is where no samples are taken, so that they promise too much.
+    ffmpeg(
+        &place,
+        "-f lavfi -i testsrc2=size=160x120:rate=10:duration=24,noise=c0s=30:c0f=t:enable='lt(mod(t,8),2)+gt(mod(t,8),6)' \
+         -c:v libx264 -qp 8 -preset ultrafast -pix_fmt yuv420p a.mov",
+    );
+    let run = place.run(&["--for", "web", "120KB", "a.mov"]).succeeded();
+    assert!(run.out.contains("AV1 160x120, 10 fps"), "{}", run.out);
 }
 
 #[test]

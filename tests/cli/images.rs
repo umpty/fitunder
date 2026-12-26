@@ -456,6 +456,28 @@ fn the_colours_of_a_printer_are_converted_and_named() {
     );
 }
 
+#[test]
+fn a_small_picture_inside_does_not_turn_ink_into_paper() {
+    let place = Place::new();
+    let mut file = include_bytes!("ink.jpg").to_vec();
+    // Cameras and Photoshop write it before all else, and it has pixels of its own.
+    let small = jpeg(&photo(64, 48), 60, None);
+    let block = [&b"Exif\0\0"[..], &crate::origins::block(), &small].concat();
+    let length = u16::try_from(block.len() + 2).unwrap().to_be_bytes();
+    file.splice(2..2, [&[0xff, 0xe1][..], &length, &block].concat());
+    place.write("ink.jpg", file);
+    place.run(&["9KB", "ink.jpg", "-o", "ink.png"]).succeeded();
+    let pixel = decoded(&place.read("ink.png")).to_rgb8()[(8, 8)].0;
+    // The similarity compares with what was decoded, so that only another
+    // decoder can tell whether that is right. This one knows no profiles.
+    let other = crate::media::colour(&place, "ink.jpg", "8:8:4:4");
+    assert!(
+        pixel.iter().zip(other).all(|(&a, b)| a.abs_diff(b) < 80),
+        "{pixel:?} {other:?}"
+    );
+    assert!(pixel[0] > 200 && pixel[1] < 90, "{pixel:?}");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn the_profile_of_a_printer_decides_about_its_colours() {
@@ -479,4 +501,74 @@ fn the_profile_of_a_printer_decides_about_its_colours() {
         pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) < 20),
         "{pixel:?}"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_picture_larger_than_the_memory_is_refused_with_a_message() {
+    let place = Place::new();
+    let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+    let size = [60_000_u32.to_be_bytes(), 4900_u32.to_be_bytes()].concat();
+    let header = [&size[..], &[8, 2, 0, 0, 0]].concat();
+    for (name, content) in [(b"IHDR", &header[..]), (b"IDAT", b""), (b"IEND", b"")] {
+        file.extend((content.len() as u32).to_be_bytes());
+        let chunk = [&name[..], content].concat();
+        file.extend(&chunk);
+        let sum = chunk.iter().fold(u32::MAX, |sum, &byte| {
+            (0..8).fold(sum ^ u32::from(byte), |sum, _| {
+                sum >> 1 ^ if sum & 1 == 1 { 0xedb8_8320 } else { 0 }
+            })
+        });
+        file.extend((!sum).to_be_bytes());
+    }
+    place.write("wide.png", file);
+    let script = format!(
+        "ulimit -v 2000000; exec {} 200KB wide.png",
+        env!("CARGO_BIN_EXE_fitunder")
+    );
+    let output = std::process::Command::new("sh")
+        .current_dir(&place)
+        .args(["-c", &script])
+        .output();
+    let run = crate::Run::from(output.unwrap());
+    run.failed_with("60000x4900 pixels need about 13.2 GB of memory, and there are 2.0");
+}
+
+#[test]
+fn a_well_packed_image_does_not_grow() {
+    let place = Place::new();
+    // Two colours in one bit each, and 8 bits would take more.
+    let mut file = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        &mut file,
+        image::codecs::png::CompressionType::Best,
+        image::codecs::png::FilterType::NoFilter,
+    );
+    image::GrayImage::from_fn(300, 200, |x, y| image::Luma([(x * y % 7) as u8 * 30]))
+        .write_with_encoder(encoder)
+        .unwrap();
+    place.write("a.png", &file);
+    place.run(&["9MB", "a.png"]).succeeded();
+    let result = place.read("a-under-9MB.png");
+    assert!(
+        result.len() <= file.len(),
+        "{} {}",
+        result.len(),
+        file.len()
+    );
+    assert_eq!(decoded(&result), decoded(&file));
+
+    // More bytes than these bring nothing back that is lost already.
+    if cfg!(target_os = "macos") {
+        let photo = jpeg(&photo(640, 480), 60, None);
+        place.write("a.jpg", photo);
+        let made = std::process::Command::new("sips")
+            .current_dir(&place)
+            .args(["-s", "format", "heic", "a.jpg", "--out", "a.heic"])
+            .output();
+        assert!(made.unwrap().status.success());
+        place.run(&["9MB", "a.heic"]).succeeded();
+        let result = place.read("a-under-9MB.jpg").len();
+        assert!(result <= place.read("a.heic").len(), "{result}");
+    }
 }

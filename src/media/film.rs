@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::codec::{Codec, Encoders, Rate};
-use super::levels::Levels;
+use super::levels::{self, Levels};
 use super::plan::{LEAST_SOUND, Shape, Sizes, Sound, is_better_slower, overhead, slower};
 use super::probe::{Light, Video};
 use super::{Work, hdr, size_of, sound};
@@ -502,16 +502,15 @@ impl Film<'_> {
         // The samples tell about where to start, which saves whole passes.
         let spent = self.try_sample(shape, sample, Rate::Constant(Levels::MIDDLE))?;
         let excess = spent.map_or(0.0, |spent| (spent.max(1.0) / self.bits()).ln());
-        let mut levels = Levels::new(excess);
         let mut tries = Tries::default();
-        while let Some(level) = levels.level() {
+        levels::search(excess, |level| {
             let Some(size) = self.pass(shape, Rate::Constant(level), "encoding")? else {
-                break;
+                return Ok(None);
             };
             self.record(&mut tries, size)?;
             let is_fitting = self.work.job.limit.admits(size);
-            levels.tried(self.excess(size), is_fitting);
-        }
+            Ok(Some((self.excess(size), is_fitting)))
+        })?;
         Ok(tries.failed())
     }
 

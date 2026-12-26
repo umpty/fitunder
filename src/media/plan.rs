@@ -7,8 +7,9 @@ use super::probe::{Audio, Light, Video};
 pub(crate) enum Target {
     /// H.264 and AAC in MP4, which nearly every device plays
     Anywhere,
-    /// AV1 and Opus in MP4, much better at small sizes. Takes 2 to 5 times as
-    /// long as the clip plays, or minutes on a busy machine.
+    /// AV1 and Opus in MP4, much better at small sizes. A clip takes 2 to 5
+    /// times as long as it plays with 4 threads, and up to 10 times in 1080p
+    /// with 2 threads.
     /// Chrome, Edge and Firefox play it, but Safari only on devices with a
     /// decoder for AV1, from the iPhone 15 Pro and the M3 on
     Web,

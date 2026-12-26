@@ -5,6 +5,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use super::coding::{Chain, Coding};
 use super::told::has_image_inside;
 use crate::jpeg::{Coefficients, Colour};
+use crate::memory;
 use crate::picture::{Picture, Pixels, Scaling, plain_jpeg};
 
 const MOST_PIXELS: u64 = 300_000_000;
@@ -76,7 +77,8 @@ pub(super) fn candidate(document: &Document, stream: &Stream) -> Option<(u32, u3
         && !is_delicate
         && is_known
         && (FEWEST_PIXELS..MOST_PIXELS).contains(&pixels)
-        && space(document, dict).is_some();
+        && space(document, dict).is_some()
+        && memory::check(width.into(), height.into(), false).is_ok();
     is_candidate.then_some((width, height))
 }
 

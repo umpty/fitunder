@@ -1,15 +1,16 @@
 //! Leaves out what the document and the images in it tell about their origin.
 
+use std::collections::{HashMap, HashSet};
+
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
-use super::coding::{Chain, Coding, visit_mut};
+use super::coding::{Chain, Coding, visit, visit_mut};
+use super::drawing::{self, Edit, find};
 use crate::jpeg::container::without_traces;
 use crate::metadata::{Trace, Traces};
 
 /// Content with more than this is not searched for images.
 const MOST_CONTENT: usize = 256 << 20;
-/// The entries of an image inside a page take at most this many bytes.
-const LONGEST_ENTRIES: usize = 2000;
 
 /// What was found, and what is still there.
 #[derive(Debug, Default)]
@@ -27,12 +28,14 @@ pub(super) struct Told {
 pub(super) fn remove(document: &mut Document) -> Told {
     let mut told = Told::default();
     remove_information(document, &mut told);
+    let pages = clean_pages(document, &mut told);
+    let drawn = drawn(document);
     let ids: Vec<ObjectId> = document.objects.keys().copied().collect();
-    for id in ids {
+    for id in ids.into_iter().filter(|id| !pages.contains(id)) {
         let Ok(stream) = document.get_object(id).and_then(Object::as_stream) else {
             continue;
         };
-        match cleaned(document, stream) {
+        match cleaned(document, stream, drawn.contains(&id)) {
             Cleaned::Nothing => {}
             Cleaned::Unread => told.unread_images += 1,
             Cleaned::Changed(new, traces, unread) => {
@@ -106,13 +109,13 @@ enum Cleaned {
     Changed(Box<Stream>, Traces, usize),
 }
 
-fn cleaned(document: &Document, stream: &Stream) -> Cleaned {
+fn cleaned(document: &Document, stream: &Stream, is_drawn: bool) -> Cleaned {
     let is_image = matches!(
         stream.dict.get(b"Subtype").and_then(Object::as_name),
         Ok(b"Image")
     );
     let Some(chain) = Chain::of(document, &stream.dict) else {
-        return if is_image {
+        return if is_image || is_drawn {
             Cleaned::Unread
         } else {
             Cleaned::Nothing
@@ -138,8 +141,11 @@ fn cleaned(document: &Document, stream: &Stream) -> Cleaned {
                 }
             }
         }
-        Coding::Plain if !is_image && may_draw(&stream.dict) => page(document, stream, &chain),
+        Coding::Plain if !is_image && (is_drawn || may_draw(&stream.dict)) => {
+            form(document, stream, &chain, is_drawn)
+        }
         // Fax and JBIG2 have no place for metadata. Any other filter is unknown.
+        Coding::Other if is_drawn => Cleaned::Unread,
         Coding::Other if is_image && !is_fax(document, &stream.dict) => Cleaned::Unread,
         Coding::Plain | Coding::Other => Cleaned::Nothing,
     }
@@ -170,91 +176,184 @@ fn may_draw(dict: &Dictionary) -> bool {
     !is_file && !is_font
 }
 
-/// Cleans the images that stand in the middle of the drawing of a page.
-fn page(document: &Document, stream: &Stream, chain: &Chain) -> Cleaned {
+/// Cleans the images in the drawing of a form, a pattern or a letter.
+fn form(document: &Document, stream: &Stream, chain: &Chain, is_certain: bool) -> Cleaned {
     let Some(content) = chain.unpacked(stream, chain.outer(), MOST_CONTENT) else {
-        return Cleaned::Nothing;
+        return if is_certain {
+            Cleaned::Unread
+        } else {
+            Cleaned::Nothing
+        };
     };
-    let (mut new, mut traces, mut unread) = (Vec::new(), Traces::default(), 0);
-    let mut done = 0;
-    while let Some((entries, start)) = next_image(&content, done) {
-        new.extend(&content[done..start]);
-        done = start;
-        if find(entries, b"/DCT").is_none() {
-            continue;
-        }
-        match photo(document, entries, &content[start..]) {
-            Some(photo) if photo.traces.is_empty() => {}
-            // A length that would be wrong afterwards.
-            Some(photo) if find(entries, b"/L").is_none() => {
-                new.truncate(new.len() - entries.len() - AFTER_ENTRIES);
-                new.extend(&photo.entries);
-                new.extend(b" ID ");
-                new.extend(&photo.bytes);
-                traces.extend(photo.traces);
-                done = start + photo.end;
-            }
-            _ => unread += 1,
-        }
-    }
-    new.extend(&content[done..]);
-    if traces.is_empty() && unread == 0 {
+    let findings = drawing::read(document, &content);
+    // Other streams can have these letters by chance.
+    let unread = if is_certain || drawing::tells(&content) {
+        findings.unread
+    } else {
+        0
+    };
+    if findings.edits.is_empty() && unread == 0 {
         return Cleaned::Nothing;
     }
     let mut result = stream.clone();
-    if !traces.is_empty() {
-        chain.put_unpacked(&mut result, chain.outer(), new);
+    if !findings.edits.is_empty() {
+        let content = drawing::edited(&content, &findings.edits);
+        chain.put_unpacked(&mut result, chain.outer(), content);
     }
-    Cleaned::Changed(Box::new(result), traces, unread)
+    Cleaned::Changed(Box::new(result), findings.traces, unread)
 }
 
-/// A photo inside a page that tells nothing any more.
-struct Photo {
-    entries: Vec<u8>,
-    bytes: Vec<u8>,
-    traces: Traces,
-    /// Where the old data ends.
-    end: usize,
-}
-
-/// Reads the photo at the start of `data`, which may be written as text.
-fn photo(document: &Document, entries: &[u8], data: &[u8]) -> Option<Photo> {
-    let list = find(entries, b"[").zip(find(entries, b"]"));
-    let Some((open, close)) = list.filter(|(open, close)| open < close) else {
-        let photo = without_traces(data)?;
-        return Some(Photo {
-            entries: entries.to_vec(),
-            traces: photo.traces(),
-            end: photo.end?,
-            bytes: photo.bytes,
+/// The streams that are drawn for sure, except those of pages.
+fn drawn(document: &Document) -> HashSet<ObjectId> {
+    let mut drawn = HashSet::new();
+    let mut add = |object: &Object| {
+        // The looks of a button are one dictionary deeper.
+        visit(object, &mut |dict| {
+            drawn.extend(
+                dict.iter()
+                    .filter_map(|(_, value)| value.as_reference().ok()),
+            );
         });
+        drawn.extend(object.as_reference().ok());
     };
-    let names: Vec<Object> = entries[open + 1..close]
-        .split(|byte| *byte == b'/' || byte.is_ascii_whitespace())
-        .filter(|name| !name.is_empty())
-        .map(|name| Object::Name(name.to_vec()))
-        .collect();
-    // Only text has an end that can be found.
-    let end = match names.first()?.as_name().ok()? {
-        b"A85" | b"ASCII85Decode" => find(data, b"~>")? + 2,
-        b"AHx" | b"ASCIIHexDecode" => find(data, b">")? + 1,
-        _ => return None,
-    };
-    // Parameters would belong to filters that are gone afterwards.
-    if find(entries, b"/DP").is_some() || find(entries, b"/DecodeP").is_some() {
-        return None;
+    for (&id, object) in &document.objects {
+        visit(object, &mut |dict| {
+            for key in [&b"CharProcs"[..], b"AP"] {
+                if let Ok(value) = dict.get(key) {
+                    add(value);
+                    if let Ok((_, value)) = document.dereference(value) {
+                        add(value);
+                    }
+                }
+            }
+        });
+        let is_form = object.as_stream().is_ok_and(|stream| {
+            let kind = stream.dict.get_deref(b"Subtype", document);
+            stream.dict.has(b"PatternType")
+                || kind
+                    .and_then(Object::as_name)
+                    .is_ok_and(|kind| kind == b"Form")
+        });
+        if is_form {
+            add(&Object::Reference(id));
+        }
     }
-    let mut dict = Dictionary::new();
-    dict.set("Filter", names);
-    let chain = Chain::of(document, &dict)?;
-    let packed = Stream::new(dict, data[..end].to_vec());
-    let photo = without_traces(&chain.unpacked(&packed, chain.outer(), MOST_CONTENT)?)?;
-    Some(Photo {
-        entries: [&entries[..open], b"/DCT", &entries[close + 1..]].concat(),
-        traces: photo.traces(),
-        bytes: photo.bytes,
-        end,
-    })
+    drawn
+}
+
+/// Cleans the images in the drawings of all pages, and returns the streams that
+/// were looked at. A page may be cut into several streams at any place.
+fn clean_pages(document: &mut Document, told: &mut Told) -> HashSet<ObjectId> {
+    let mut seen = HashSet::new();
+    let mut whole: HashMap<Vec<ObjectId>, Option<ObjectId>> = HashMap::new();
+    let mut parts: HashMap<ObjectId, Vec<Edit>> = HashMap::new();
+    let mut left = MOST_CONTENT * 4;
+    let pages: Vec<ObjectId> = document.page_iter().collect();
+    for page in pages {
+        let ids = contents(document, page);
+        if let Some(new) = whole.get(&ids) {
+            if let Some(new) = *new {
+                set_contents(document, page, new);
+            }
+            continue;
+        }
+        whole.insert(ids.clone(), None);
+        let Some((content, starts)) = joined(document, &ids, left.min(MOST_CONTENT)) else {
+            told.unread_images += 1;
+            continue;
+        };
+        left -= content.len();
+        seen.extend(&ids);
+        let findings = drawing::read(document, &content);
+        told.unread_images += findings.unread;
+        told.removed.extend(findings.traces);
+        if findings.edits.is_empty() {
+            continue;
+        }
+        let mut own: HashMap<ObjectId, Vec<Edit>> = HashMap::new();
+        let is_apart = findings.edits.iter().all(|edit| {
+            let index = starts.partition_point(|&start| start <= edit.range.start) - 1;
+            let start = starts[index];
+            let end = starts.get(index + 1).map_or(content.len(), |next| next - 1);
+            own.entry(ids[index]).or_default().push(Edit {
+                range: edit.range.start - start..edit.range.end - start,
+                bytes: edit.bytes.clone(),
+            });
+            edit.range.end <= end
+        });
+        // A stream can be part of several pages, and has to fit into all.
+        let is_alike = |(id, edits): (&ObjectId, &Vec<Edit>)| {
+            ids.iter().filter(|other| *other == id).count() == 1
+                && parts.get(id).is_none_or(|other| other == edits)
+        };
+        if is_apart && own.iter().all(is_alike) {
+            parts.extend(own);
+        } else {
+            let content = drawing::edited(&content, &findings.edits);
+            let new = document.add_object(Stream::new(Dictionary::new(), content));
+            set_contents(document, page, new);
+            whole.insert(ids, Some(new));
+            seen.insert(new);
+        }
+    }
+    for (id, edits) in parts {
+        let Ok(stream) = document.get_object(id).and_then(Object::as_stream) else {
+            continue;
+        };
+        let mut new = stream.clone();
+        if let Some(chain) = Chain::of(document, &stream.dict)
+            && let Some(content) = chain.unpacked(stream, chain.outer(), MOST_CONTENT)
+        {
+            chain.put_unpacked(&mut new, chain.outer(), drawing::edited(&content, &edits));
+            document.objects.insert(id, new.into());
+        }
+    }
+    seen
+}
+
+fn set_contents(document: &mut Document, page: ObjectId, stream: ObjectId) {
+    if let Ok(page) = document.get_dictionary_mut(page) {
+        page.set("Contents", stream);
+    }
+}
+
+/// The streams with the drawing of a page.
+fn contents(document: &Document, page: ObjectId) -> Vec<ObjectId> {
+    let page = document.get_dictionary(page).ok();
+    let Some(contents) = page.and_then(|page| page.get(b"Contents").ok()) else {
+        return Vec::new();
+    };
+    let last_id = |object: &Object| -> Option<ObjectId> {
+        let first = object.as_reference().ok()?;
+        Some(document.dereference(object).ok()?.0.unwrap_or(first))
+    };
+    match document.dereference(contents) {
+        Ok((_, Object::Array(parts))) => parts.iter().filter_map(last_id).collect(),
+        Ok((id, Object::Stream(_))) => id.into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// All content of a page, with where each stream starts in it. A line break
+/// stands between them.
+fn joined(document: &Document, ids: &[ObjectId], most: usize) -> Option<(Vec<u8>, Vec<usize>)> {
+    let (mut content, mut starts) = (Vec::new(), Vec::new());
+    for &id in ids {
+        if !starts.is_empty() {
+            content.push(b'\n');
+        }
+        starts.push(content.len());
+        let Ok(stream) = document.get_object(id).and_then(Object::as_stream) else {
+            continue;
+        };
+        let chain = Chain::of(document, &stream.dict)?;
+        if chain.coding() != Coding::Plain {
+            return None;
+        }
+        let room = most.checked_sub(content.len())?;
+        content.extend(chain.unpacked(stream, chain.outer(), room)?);
+    }
+    Some((content, starts))
 }
 
 /// Whether a page or form holds an image between its drawing commands.
@@ -263,39 +362,7 @@ pub(super) fn has_image_inside(document: &Document, stream: &Stream) -> bool {
     let content = chain
         .filter(|chain| chain.coding() == Coding::Plain && may_draw(&stream.dict))
         .and_then(|chain| chain.unpacked(stream, chain.outer(), MOST_CONTENT));
-    content.is_some_and(|content| next_image(&content, 0).is_some())
-}
-
-/// What stands between the entries of an image inside a page and its data.
-const AFTER_ENTRIES: usize = b" ID ".len();
-
-/// The entries of the next image inside a page, and where its data starts.
-fn next_image(content: &[u8], from: usize) -> Option<(&[u8], usize)> {
-    let is_space = |byte: Option<&u8>| byte.is_none_or(u8::is_ascii_whitespace);
-    let mut position = from;
-    loop {
-        let begin = position + find(content.get(position..)?, b"BI")?;
-        position = begin + 2;
-        let is_word = begin == 0 || is_space(content.get(begin - 1));
-        let follows = content.get(position);
-        if !is_word || !(is_space(follows) || follows == Some(&b'/')) {
-            continue;
-        }
-        let end = content.len().min(position + LONGEST_ENTRIES);
-        let entries = &content[position..end];
-        let data = entries.windows(AFTER_ENTRIES).position(|part| {
-            is_space(part.first()) && &part[1..3] == b"ID" && is_space(part.last())
-        });
-        if let Some(data) = data {
-            return Some((&entries[..data], position + data + AFTER_ENTRIES));
-        }
-    }
-}
-
-fn find(content: &[u8], part: &[u8]) -> Option<usize> {
-    content
-        .windows(part.len())
-        .position(|window| window == part)
+    content.is_some_and(|content| drawing::read(document, &content).has_images)
 }
 
 /// A JPEG 2000 image without the boxes and comments that tell about it.
@@ -369,17 +436,6 @@ fn without_comments(pixels: &[u8], traces: &mut Traces) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn finds_photos_inside_a_page() {
-        let content = b"BIG q BI /W 9 /F /DCT ID \xff\xd8 EI Q";
-        let (entries, start) = next_image(content, 0).unwrap();
-        assert_eq!(entries, b" /W 9 /F /DCT");
-        assert_eq!(&content[start..start + 2], b"\xff\xd8");
-        for other in [&b"BI"[..], b"", b"(BI /DCT)", b"BI /DCT"] {
-            assert_eq!(next_image(other, 0), None);
-        }
-    }
 
     #[test]
     fn cleans_a_jpeg_2000_image() {

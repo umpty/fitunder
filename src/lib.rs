@@ -29,6 +29,7 @@ mod limit;
     reason = "sizes, times and rates are checked when they are read, and are small"
 )]
 mod media;
+mod memory;
 mod metadata;
 #[expect(
     clippy::cast_possible_truncation,

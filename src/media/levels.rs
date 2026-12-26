@@ -77,6 +77,23 @@ impl Levels {
     }
 }
 
+/// Encodes at one level after another and starts from what [`Levels::new`]
+/// takes. `encode` returns the size like [`Levels::tried`] takes it, or none when
+/// the encoder refuses.
+pub(super) fn search<E>(
+    excess: f64,
+    mut encode: impl FnMut(u32) -> Result<Option<(f64, bool)>, E>,
+) -> Result<(), E> {
+    let mut levels = Levels::new(excess);
+    while let Some(level) = levels.level() {
+        let Some((excess, is_fitting)) = encode(level)? else {
+            break;
+        };
+        levels.tried(excess, is_fitting);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,17 +101,17 @@ mod tests {
     /// Runs a search on sizes and returns the level that is kept and the tries.
     fn search(estimate: f64, size: impl Fn(u32) -> f64) -> (Option<u32>, usize) {
         const AIM: f64 = 0.985;
-        let mut levels = Levels::new(estimate);
         let (mut best, mut tries) = (None::<u32>, 0);
-        while let Some(level) = levels.level() {
+        let result = super::search(estimate, |level| {
             let size = size(level);
             if size < 1.0 {
                 best = Some(best.map_or(level, |best| best.min(level)));
             }
-            levels.tried((size / AIM).ln(), size < 1.0);
             tries += 1;
             assert!(tries < 50);
-        }
+            Ok::<_, ()>(Some(((size / AIM).ln(), size < 1.0)))
+        });
+        assert_eq!(result, Ok(()));
         (best, tries)
     }
 

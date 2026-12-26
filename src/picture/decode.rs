@@ -14,7 +14,9 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 use super::colour::{Profile, seen};
 use super::{Changes, Picture, Pixels};
 use crate::jpeg::LARGEST_SIDE;
+use crate::jpeg::container::is_by_adobe;
 use crate::kind::PictureKind;
+use crate::memory;
 use crate::metadata::orientation;
 
 /// More than the largest camera sensors have, and little enough for the memory.
@@ -68,6 +70,9 @@ fn printed(bytes: &[u8]) -> Option<Result<(Picture, Changes), String>> {
     if (width * height) as u64 > MOST_PIXELS / 2 {
         return Some(Err(format!("{width}x{height} pixels are too many")));
     }
+    if let Err(reason) = memory::check(width as u64, height as u64, false) {
+        return Some(Err(reason));
+    }
     let profile = decoder.icc_profile();
     let orientation = decoder
         .exif()
@@ -100,13 +105,6 @@ fn printed(bytes: &[u8]) -> Option<Result<(Picture, Changes), String>> {
                 })
         }
     })
-}
-
-fn is_by_adobe(bytes: &[u8]) -> bool {
-    let pixels = bytes.windows(2).position(|pair| pair == [0xff, 0xda]);
-    let head = &bytes[..pixels.unwrap_or(bytes.len())];
-    head.windows(9)
-        .any(|part| part.starts_with(&[0xff, 0xee]) && part.ends_with(b"Adobe"))
 }
 
 /// Decodes a JPEG file as it is stored, as documents show it.
@@ -156,6 +154,7 @@ fn read(mut decoder: impl ImageDecoder) -> Result<(Picture, Changes), String> {
         decoder.color_type(),
         ColorType::L8 | ColorType::L16 | ColorType::La8 | ColorType::La16
     );
+    memory::check(width.into(), height.into(), is_grey)?;
     let mut changes = Changes::new();
     let values = u16::from(decoder.color_type().channel_count());
     if decoder.color_type().bits_per_pixel() / values > 8 {
