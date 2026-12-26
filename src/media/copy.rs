@@ -79,6 +79,7 @@ impl Plan {
         };
         let is_kept = |track: &&Track| {
             track.index == video.index
+                || track.kind == TrackKind::Cover && muxer == "mp4"
                 || track.kind == TrackKind::Audio && Some(track.codec.as_str()) == sound
         };
         Some(Self {
@@ -130,9 +131,13 @@ impl Work<'_> {
         let (inside, streams): (Vec<&Track>, Vec<&Track>) = tracks
             .filter(|track| plan.tracks.contains(&track.index) && !track.is_timed)
             .partition(|track| matches!(track.kind, TrackKind::Cover | TrackKind::Attachment));
-        let Ok(enclosed) = self.enclosed(&inside) else {
+        let Ok(mut enclosed) = self.enclosed(&inside) else {
             return Ok(None);
         };
+        if is_ogg(plan.muxer) {
+            // ffmpeg writes a tag only once.
+            enclosed.truncate(1);
+        }
 
         let Ok((inputs, options)) = self.arranged(plan.muxer, &streams, &enclosed) else {
             return Ok(None);
@@ -193,7 +198,7 @@ impl Work<'_> {
     /// Whether the usual tags are all that is kept, because ffmpeg writes either
     /// any tag or a cover.
     fn has_cover_instead_of_tags(&self, muxer: &str, covers: usize) -> bool {
-        self.job.metadata == Metadata::Keep && muxer == "ipod" && covers > 0
+        self.job.metadata == Metadata::Keep && matches!(muxer, "mp4" | "ipod") && covers > 0
     }
 
     /// The inputs and options that put these parts together.

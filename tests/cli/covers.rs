@@ -93,52 +93,56 @@ fn cover_tag(picture: &[u8]) -> String {
     )
 }
 
-#[test]
-fn a_cover_tells_nothing_in_any_container() {
+/// How to make a file with a cover for each container, and whether that is the
+/// JPEG or the PNG.
+fn with_covers() -> Vec<(&'static str, String, bool)> {
     const TONE: &str = "-f lavfi -i sine=frequency=330:duration=2";
     const ATTACHED: &str = "-c:v copy -disposition:v attached_pic -metadata title=Song";
-    let place = Place::new();
-    let (jpeg, png) = (cover(), png(&place));
-    place.write("cover.jpg", &jpeg);
-    place.write("cover.png", &png);
-    place.write("tag.txt", cover_tag(&jpeg));
-    for (name, arguments, picture) in [
+    vec![
         (
             "a.mp3",
             format!("{TONE} -i cover.jpg -map 0 -map 1 -c:a libmp3lame {ATTACHED}"),
-            &jpeg,
+            true,
         ),
         (
             "b.mp3",
             format!("{TONE} -i cover.png -map 0 -map 1 -c:a libmp3lame {ATTACHED}"),
-            &png,
+            false,
         ),
         (
             "a.flac",
             format!("{TONE} -i cover.jpg -map 0 -map 1 -c:a flac {ATTACHED}"),
-            &jpeg,
+            true,
         ),
         (
             "a.m4a",
             format!("{TONE} -i cover.jpg -map 0 -map 1 -c:a aac {ATTACHED}"),
-            &jpeg,
+            true,
         ),
         (
             "b.m4a",
             format!("{TONE} -i cover.png -map 0 -map 1 -c:a aac {ATTACHED}"),
-            &png,
+            false,
         ),
         (
             "a.ogg",
             format!(
                 "{TONE} -f ffmetadata -i tag.txt -map 0 -map_metadata:s:0 1:s:0 -c:a libvorbis"
             ),
-            &jpeg,
+            true,
         ),
         (
             "a.opus",
             format!("{TONE} -f ffmetadata -i tag.txt -map 0 -map_metadata:s:0 1:s:0 -c:a libopus"),
-            &jpeg,
+            true,
+        ),
+        (
+            "a.mp4",
+            format!(
+                "{TONE} -i cover.jpg -f lavfi -i testsrc2=size=64x64:rate=10:duration=2 -map 2 -map 0 -map 1 \
+                 -c:a aac -c:v:0 libx264 -c:v:1 copy -disposition:v:1 attached_pic -metadata title=Song"
+            ),
+            true,
         ),
         (
             "a.mkv",
@@ -146,9 +150,20 @@ fn a_cover_tells_nothing_in_any_container() {
                 "-f lavfi -i testsrc2=size=64x64:rate=10:duration=2 {TONE} -map 0 -map 1 -c:v libx264 -c:a aac \
                  -metadata title=Song -attach cover.jpg -metadata:s:t mimetype=image/jpeg -metadata:s:t filename=cover.jpg"
             ),
-            &jpeg,
+            true,
         ),
-    ] {
+    ]
+}
+
+#[test]
+fn a_cover_tells_nothing_in_any_container() {
+    let place = Place::new();
+    let (jpeg, png) = (cover(), png(&place));
+    place.write("cover.jpg", &jpeg);
+    place.write("cover.png", &png);
+    place.write("tag.txt", cover_tag(&jpeg));
+    for (name, arguments, is_jpeg) in with_covers() {
+        let picture = if is_jpeg { &jpeg } else { &png };
         ffmpeg(&place, &format!("{arguments} {name}"));
         assert_eq!(&taken_out(&place, name)[..picture.len()], picture, "{name}");
 
@@ -236,4 +251,59 @@ fn an_attachment_is_told_by_its_content() {
     let (run, names) = attached(&place, &["--keep-metadata", "9MB", "a.mkv", "-o", "c.mkv"]);
     assert_eq!(names, ["SecretMe.bin", "letter.ttf", "font.otf"]);
     assert!(!run.out.contains("left out"), "{}", run.out);
+}
+
+/// Corrects the checksum of every page of an Ogg file.
+fn mend(file: &mut [u8]) {
+    let mut start = 0;
+    while file[start..].starts_with(b"OggS") {
+        let lengths = 27 + usize::from(file[start + 26]);
+        let content: usize = file[start + 27..start + lengths]
+            .iter()
+            .map(|&length| usize::from(length))
+            .sum();
+        let page = &mut file[start..start + lengths + content];
+        page[22..26].fill(0);
+        let sum = page.iter().fold(0_u32, |sum, &byte| {
+            (0..8).fold(sum ^ u32::from(byte) << 24, |sum, _| {
+                sum << 1 ^ if sum >> 31 == 1 { 0x04c1_1db7 } else { 0 }
+            })
+        });
+        page[22..26].copy_from_slice(&sum.to_le_bytes());
+        start += page.len();
+        if start == file.len() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_second_cover_is_not_lost_in_silence() {
+    let place = Place::new();
+    let tag = cover_tag(&cover());
+    let second = tag.lines().last().unwrap().replace("PICTURE", "PICTURX");
+    place.write("tag.txt", format!("{tag}{second}\n"));
+    ffmpeg(
+        &place,
+        "-f lavfi -i sine=duration=1 -f ffmetadata -i tag.txt -map 0 -map_metadata:s:0 1:s:0 -c:a libopus one.opus",
+    );
+    // ffmpeg writes no tag twice, but other programs do.
+    let mut file = place.read("one.opus");
+    let name = b"PICTURX";
+    let position = file.windows(name.len()).position(|part| part == name);
+    file[position.unwrap() + name.len() - 1] = b'E';
+    mend(&mut file);
+    place.write("a.opus", file);
+    assert_eq!(streams(&probe(&place, "a.opus"), "video").len(), 2);
+    for (name, option) in [("b.opus", "--overwrite"), ("c.opus", "--keep-metadata")] {
+        let run = place
+            .run(&["9MB", "a.opus", option, "-o", name])
+            .succeeded();
+        assert_eq!(streams(&probe(&place, name), "video").len(), 1, "{name}");
+        assert!(
+            run.out.contains("left out  the cover image\n"),
+            "{}",
+            run.out
+        );
+    }
 }
