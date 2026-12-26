@@ -163,8 +163,8 @@ mod tests {
 
     #[test]
     fn writes_base_64() {
-        let texts = [&b""[..], b"f", b"fo", b"foo", b"\xff\xfe\xfd\xfc"].map(base_64);
-        assert_eq!(texts, ["", "Zg==", "Zm8=", "Zm9v", "//79/A=="]);
+        let texts = [&b""[..], b"a", b"at", b"ate", b"\xff\xfe\xfd\xfc"].map(base_64);
+        assert_eq!(texts, ["", "YQ==", "YXQ=", "YXRl", "//79/A=="]);
     }
 
     #[test]

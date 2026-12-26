@@ -113,9 +113,9 @@ pub(super) fn traces(file: &[u8]) -> Traces {
 /// when it is damaged.
 pub(super) fn stripped(file: &[u8]) -> Option<(Vec<u8>, Traces)> {
     /// Without these the picture looks different or does not move.
-    const NEEDED: [&[u8]; 18] = [
+    const NEEDED: [&[u8]; 17] = [
         b"IHDR", b"PLTE", b"IDAT", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"cICP", b"mDCV",
-        b"cLLI", b"sBIT", b"bKGD", b"pHYs", b"hIST", b"acTL", b"fcTL", b"fdAT",
+        b"cLLI", b"sBIT", b"bKGD", b"pHYs", b"acTL", b"fcTL", b"fdAT",
     ];
     let mut traces = traces(file);
     let mut bytes = START.to_vec();
