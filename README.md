@@ -60,17 +60,9 @@ fitunder 10MB --json clip.mov
 - Text, links and structure of a PDF stay as they are. Signed and encrypted ones are never changed.
 - Files are told by their content, and ffmpeg can open nothing but the file it is given.
 
-### Quality
+### Time
 
-At the same limit, on seven combinations of clip and limit, by VMAF, where 100 is equal to the original:
-
-| | fitunder | halfsize 0.3 | ffmpeg4discord 0.5 | Two pass recipe |
-|---|---|---|---|---|
-| Film, 20 s in 500 KB | 67 | 49 | 46 | 23 |
-| Talking heads, 10 s in 400 KB | 77 | 64 | 61 | 58 |
-| Screen recording, 16 s in 500 KB | 81 | 38 | 59 | 65 |
-
-It takes longer: a minute or two for these clips with 4 threads. `--for web` takes 2 to 5 times as long as the clip plays on an idle machine with 4 threads, and up to 10 times for 1080p with 2 threads. All results, photos too, and how to repeat them are in [compare](compare/README.md).
+fitunder uses a slow preset to get the most out of the size, so a video can take a minute or two. `--for web` takes 2 to 5 times as long as the clip plays on an idle machine with 4 threads, and up to 10 times for 1080p with 2 threads.
 
 ## Development
 
